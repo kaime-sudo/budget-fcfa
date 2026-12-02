@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TYPES, normalizeTx, balancesAt, groupTotals, patrimoine, netWorthSeries, monthSummary, recentOrder,
-  categoryLabel, categoryIcon, parseBackup, toCsv, openingFromReal, budgetRows,
+  EXPENSE_CATEGORIES, categoryLabel, categoryIcon, parseBackup, toCsv, openingFromReal, budgetRows,
 } from './core.js';
 
 const tx = (o) => normalizeTx({ type: TYPES.EXPENSE, amount: 1000, date: '2026-11-10', account: 'especes', category: 'Divers & Imprévus', ...o });
@@ -61,6 +61,15 @@ test('l\'ancienne catégorie Tontine reste lisible et a une icône', () => {
   assert.equal(categoryLabel('Tontine & Épargne'), 'Épargne (ancien)');
   assert.equal(categoryIcon('Tontine & Épargne', TYPES.EXPENSE), 'c-save');
   assert.equal(categoryIcon(null, TYPES.TRANSFER), 'swap');
+});
+
+test('nouvelles catégories : libellé, icône, et aucune ancienne donnée touchée', () => {
+  for (const [v, label, ic] of [['Maison & Hygiène', 'Maison et hygiène', 'c-clean'], ['Famille & Solidarité', 'Famille, solidarité', 'c-family'], ['Dîme & Offrande', 'Dîme et offrande', 'c-give']]) {
+    assert.equal(categoryLabel(v), label);
+    assert.equal(categoryIcon(v, TYPES.EXPENSE), ic);
+    assert.equal(tx({ category: v }).category, v);
+  }
+  assert.equal(EXPENSE_CATEGORIES.length, 11);
 });
 
 test('catégories de saisie triées par usage récent', () => {

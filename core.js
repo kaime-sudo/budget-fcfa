@@ -27,6 +27,9 @@ export const EXPENSE_CATEGORIES = [
   { value: 'Santé & Pharmacie', label: 'Santé' },
   { value: 'Scolarité & Formation', label: 'Scolarité' },
   { value: 'Loisirs & Sorties', label: 'Loisirs' },
+  { value: 'Maison & Hygiène', label: 'Maison et hygiène' },
+  { value: 'Famille & Solidarité', label: 'Famille, solidarité' },
+  { value: 'Dîme & Offrande', label: 'Dîme et offrande' },
   { value: 'Divers & Imprévus', label: 'Divers' },
 ];
 export const INCOME_CATEGORIES = [
@@ -47,6 +50,9 @@ const CATEGORY_ICONS = dict({
   'Santé & Pharmacie': 'c-health',
   'Scolarité & Formation': 'c-school',
   'Loisirs & Sorties': 'c-fun',
+  'Maison & Hygiène': 'c-clean',
+  'Famille & Solidarité': 'c-family',
+  'Dîme & Offrande': 'c-give',
   'Divers & Imprévus': 'c-misc',
   [SAVINGS_CATEGORY]: 'c-save',
 });

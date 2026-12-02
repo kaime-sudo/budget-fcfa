@@ -1,5 +1,5 @@
 // À CHANGER à chaque mise en ligne : sans cela, les téléphones gardent l'ancien code en cache.
-const CACHE = 'budget-fcfa-v3';
+const CACHE = 'budget-fcfa-v4';
 // Indispensables : si l'un manque, l'installation échoue et l'ancienne version reste active (comportement voulu).
 const CORE = ['./', 'index.html', 'styles.css', 'core.js', 'db.js', 'app.js', 'manifest.webmanifest'];
 // Polices et icônes : un fichier absent ne doit pas empêcher le mode hors ligne.
