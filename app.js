@@ -1,8 +1,8 @@
 import {
   ACCOUNTS, EXPENSE_CATEGORIES, INCOME_CATEGORIES, TYPES, SAVINGS_CATEGORY,
-  accountLabel, categoryLabel, categoryIcon, normalizeTx, balancesAt, groupTotals, patrimoine, netWorthSeries, recentOrder,
-  openingFromReal, inMonth, monthSummary, spentByCategory, budgetRows, budgetState, isoDate, parseDate, monthOf,
-  shiftMonth, lastDayOfMonth, sevenDays, accountFlows, formatNumber as rawNumber, money as rawMoney, toCsv, parseBackup, weakPin,
+  accountLabel, categoryLabel, normalizeTx, balancesAt, groupTotals, openingFromReal,
+  inMonth, monthSummary, spentByCategory, budgetRows, budgetState, isoDate, parseDate, monthOf,
+  shiftMonth, lastDayOfMonth, sevenDays, accountFlows, formatNumber, money, toCsv, parseBackup, weakPin,
 } from './core.js';
 import * as db from './db.js';
 
@@ -14,18 +14,12 @@ const today = () => isoDate(new Date());
 
 const VIEWS = { accueil: 'Mon argent', operations: 'Opérations', budgets: 'Budgets', analyse: 'Analyse', reglages: 'Réglages' };
 const state = {
-  txs: [], opening: {}, openingDone: false, budgets: {}, lastBackup: null, lastAccount: 'especes', quarantine: [], hide: false, hideOnStart: false,
+  txs: [], opening: {}, openingDone: false, budgets: {}, lastBackup: null, lastAccount: 'especes', quarantine: [],
   month: monthOf(new Date()), view: 'accueil', filters: { q: '', type: '', account: '', category: '' }, selectedDay: null,
 };
 let installEvent = null;
 let locked = false;
 let hiddenAt = 0;
-
-// Confidentialité : tous les montants affichés passent par ces deux fonctions.
-// Les champs de saisie utilisent rawNumber, jamais le masque.
-const MASK = '•••••';
-const formatNumber = (n) => (state.hide ? MASK : rawNumber(n));
-const money = (n) => (state.hide ? `${MASK}\u00A0FCFA` : rawMoney(n));
 
 const monthName = (m, opts = { month: 'long', year: 'numeric' }) => new Intl.DateTimeFormat('fr-FR', opts).format(parseDate(`${m}-01`));
 const dayName = (s) => new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }).format(parseDate(s));
@@ -43,7 +37,7 @@ function parseAmount(s) {
 function bindAmount(input) {
   input.addEventListener('input', () => {
     const n = parseAmount(input.value);
-    input.value = n === null ? (input.value.trim().startsWith('-') ? '-' : '') : rawNumber(n).replace('−', '-');
+    input.value = n === null ? (input.value.trim().startsWith('-') ? '-' : '') : formatNumber(n).replace('−', '-');
     input.removeAttribute('aria-invalid');
   });
 }
@@ -56,7 +50,6 @@ async function load() {
   state.lastBackup = (await db.getMeta('lastBackup')) || null;
   state.lastAccount = (await db.getMeta('lastAccount')) || 'especes';
   state.quarantine = (await db.getMeta('quarantine')) || [];
-  state.hideOnStart = !!(await db.getMeta('hideOnStart'));
 }
 
 /* ---------- Toast ---------- */
@@ -106,9 +99,11 @@ function chips(name, items, selected) {
   return items.map((it) => `<label><input type="radio" name="${name}" value="${esc(it.value)}" ${it.value === selected ? 'checked' : ''}><span>${esc(it.label)}</span></label>`).join('');
 }
 function accountPicker(name, legend, selected) {
-  const pick = (g) => ACCOUNTS.filter((a) => g.includes(a.group)).map((a) => ({ value: a.id, label: a.label }));
-  return `<fieldset><legend class="legend">${legend}</legend><div class="chips">${chips(name, pick(['dispo']), selected)}</div>
-    <p class="sub-legend">Placements et projet</p><div class="chips">${chips(name, pick(['place', 'projet']), selected)}</div>
+  const dispo = ACCOUNTS.filter((a) => a.group === 'dispo').map((a) => ({ value: a.id, label: a.label }));
+  const other = ACCOUNTS.filter((a) => a.group !== 'dispo').map((a) => ({ value: a.id, label: a.label }));
+  const open = other.some((a) => a.value === selected);
+  return `<fieldset><legend class="legend">${legend}</legend><div class="chips">${chips(name, dispo, selected)}</div>
+    <details class="more" ${open ? 'open' : ''}><summary>Placements et projet</summary><div class="chips">${chips(name, other, selected)}</div></details>
     <p class="err" data-err="${name}"></p></fieldset>`;
 }
 function txFields(type, tx) {
@@ -116,12 +111,11 @@ function txFields(type, tx) {
     return accountPicker('account', 'Depuis', tx.account) + accountPicker('toAccount', 'Vers', tx.toAccount);
   }
   const list = type === TYPES.INCOME ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
-  const order = recentOrder(state.txs, type, list.map((c) => c.value));
-  const cats = order.map((v) => list.find((c) => c.value === v)).map((c) => ({ value: c.value, label: c.label }));
+  const cats = list.map((c) => ({ value: c.value, label: c.label }));
   if (tx.category && !cats.some((c) => c.value === tx.category)) cats.push({ value: tx.category, label: categoryLabel(tx.category) });
   const selected = type === tx.type ? tx.category : undefined;
-  return `<fieldset><legend class="legend">Catégorie</legend><div class="chips">${chips('category', cats, selected)}</div><p class="err" data-err="category"></p></fieldset>
-    ${accountPicker('account', type === TYPES.INCOME ? 'Reçu sur' : 'Payé avec', tx.account)}`;
+  return `${accountPicker('account', type === TYPES.INCOME ? 'Reçu sur' : 'Payé avec', tx.account)}
+    <fieldset><legend class="legend">Catégorie</legend><div class="chips">${chips('category', cats, selected)}</div><p class="err" data-err="category"></p></fieldset>`;
 }
 const SAVE_LABEL = { [TYPES.EXPENSE]: 'Enregistrer la dépense', [TYPES.INCOME]: "Enregistrer l'entrée", [TYPES.TRANSFER]: 'Enregistrer le transfert' };
 
@@ -134,7 +128,7 @@ function openTxForm(existing, presetType = TYPES.EXPENSE) {
       ${Object.values(TYPES).map((t) => `<label><input type="radio" name="type" value="${t}" ${t === tx.type ? 'checked' : ''}><span>${t}</span></label>`).join('')}
     </div></fieldset>
     <label class="field"><span>Montant</span><div class="amount-wrap">
-      <input class="amount-input" name="amount" inputmode="numeric" autocomplete="off" aria-describedby="err-amount" value="${tx.amount ? esc(rawNumber(tx.amount)) : ''}"><span class="unit">FCFA</span></div>
+      <input class="amount-input" name="amount" inputmode="numeric" autocomplete="off" aria-describedby="err-amount" value="${tx.amount ? esc(formatNumber(tx.amount)) : ''}"><span class="unit">FCFA</span></div>
       <p class="err" id="err-amount" data-err="amount"></p></label>
     <div id="tx-fields">${txFields(tx.type, tx)}</div>
     <fieldset><legend class="legend">Date</legend><div class="date-row">
@@ -226,7 +220,6 @@ function txRow(t) {
   const sign = isT ? '' : t.type === TYPES.INCOME ? '+' : '−';
   const cls = isT ? '' : t.type === TYPES.INCOME ? 'pos' : '';
   return `<button type="button" class="row tx" data-tx="${esc(t.id)}">
-    <span class="cat-ic ${isT ? 'tr' : t.type === TYPES.INCOME ? 'in' : ''}">${icon(categoryIcon(t.category, t.type))}</span>
     <span class="tx-main"><span class="tx-title">${esc(title)}</span><span class="tx-sub">${esc(sub)}${t.note ? `, ${esc(t.note)}` : ''}</span></span>
     <span class="amt num ${cls}">${sign}${esc(formatNumber(t.amount))}</span></button>`;
 }
@@ -242,53 +235,45 @@ function applyWidths(root) {
 }
 
 /* ---------- Accueil ---------- */
-// L'accueil dit « maintenant » : il ignore le sélecteur de mois.
 function viewHome(root) {
-  const balances = balancesAt(state.txs, state.opening, today());
+  const end = periodEnd();
+  const balances = balancesAt(state.txs, state.opening, end);
   const g = groupTotals(balances);
-  const total = patrimoine(balances);
-  const cur = monthOf(new Date());
-  const s = monthSummary(state.txs, cur);
-  const mName = monthName(cur, { month: 'long' });
-  const recent = sortTx(state.txs).slice(0, 5);
-  const alerts = budgetRows(state.txs, cur, state.budgets).filter((r) => r.state !== 'ok');
+  const s = monthSummary(state.txs, state.month);
+  const mName = monthName(state.month, { month: 'long' });
+  const heroLabel = isCurrent() ? "Disponible aujourd'hui" : `Disponible fin ${monthName(state.month)}`;
+  const monthTx = sortTx(inMonth(state.txs, state.month));
+  const alerts = budgetRows(state.txs, state.month, state.budgets).filter((r) => r.state !== 'ok');
   const over = alerts.filter((r) => r.state === 'over').length;
-  const share = (v) => (total > 0 ? Math.max(0, v) / total * 100 : 0);
 
-  // Une seule alerte à la fois, la plus importante.
-  let notice = '';
-  const old = !state.lastBackup || Date.now() - state.lastBackup > 30 * 864e5;
+  const notices = [];
   if (!state.openingDone) {
-    notice = `<div class="notice">${icon('alert')}<div><p>Indique ce que tu as déjà sur tes comptes. Sinon, les soldes ne comptent que ce qui est noté ici.</p><button type="button" class="btn compact" data-act="adjust">Renseigner mes soldes</button></div></div>`;
-  } else if (alerts.length) {
+    notices.push(`<div class="notice">${icon('alert')}<div><p>Indique ce que tu as déjà sur tes comptes. Sinon, les soldes ne comptent que ce qui est noté ici.</p><button type="button" class="btn compact" data-act="adjust">Renseigner mes soldes</button></div></div>`);
+  }
+  const old = !state.lastBackup || Date.now() - state.lastBackup > 30 * 864e5;
+  if (state.txs.length >= 10 && old) {
+    notices.push(`<div class="notice">${icon('alert')}<div><p>${state.lastBackup ? 'Ta dernière sauvegarde date de plus de 30 jours.' : "Tu n'as encore aucune sauvegarde."} Si tu perds le téléphone, tes données sont perdues avec lui.</p><button type="button" class="btn compact" data-act="backup">Sauvegarder</button></div></div>`);
+  }
+  if (alerts.length) {
     const txt = over
       ? `${over} budget${over > 1 ? 's' : ''} dépassé${over > 1 ? 's' : ''} en ${mName}.`
       : `${alerts.length} budget${alerts.length > 1 ? 's' : ''} presque atteint${alerts.length > 1 ? 's' : ''} en ${mName}.`;
-    notice = `<div class="notice ${over ? 'over' : ''}">${icon('alert')}<div><p>${txt}</p><a class="btn compact" href="#budgets">Voir les budgets</a></div></div>`;
-  } else if (state.txs.length >= 10 && old) {
-    notice = `<div class="notice">${icon('alert')}<div><p>${state.lastBackup ? 'Ta dernière sauvegarde date de plus de 30 jours.' : "Tu n'as encore aucune sauvegarde."} Si tu perds le téléphone, tes données sont perdues avec lui.</p><button type="button" class="btn compact" data-act="backup">Sauvegarder</button></div></div>`;
+    notices.push(`<div class="notice ${over ? 'over' : ''}">${icon('alert')}<div><p>${txt}</p><a class="btn compact" href="#budgets">Voir les budgets</a></div></div>`);
   }
 
-  const group = (key, label, sum, open) => {
-    const accs = ACCOUNTS.filter((a) => a.group === key);
-    const shown = accs.filter((a) => key === 'dispo' || balances[a.id] !== 0);
-    const empty = accs.filter((a) => !shown.includes(a));
-    return `<details class="acc-group" ${open ? 'open' : ''}><summary><span>${label}</span><span class="num">${esc(money(sum))}</span></summary>
-      ${shown.map((a) => `<div class="row"><span>${esc(a.label)}</span><span class="amt num ${balances[a.id] < 0 ? 'neg' : ''}">${esc(money(balances[a.id]))}</span></div>`).join('')}
-      ${empty.length ? `<p class="small muted acc-empty">À 0 : ${esc(empty.map((a) => a.label).join(', '))}</p>` : ''}</details>`;
+  const groupHtml = (key, label, total) => {
+    const rows = ACCOUNTS.filter((a) => a.group === key && (balances[a.id] !== 0 || (key === 'dispo' && a.id === 'especes')));
+    if (!rows.length) return '';
+    return `<div class="row-group"><span>${label}</span><span class="num">${esc(money(total))}</span></div>` + rows.map((a) =>
+      `<div class="row"><span>${esc(a.label)}</span><span class="amt num ${balances[a.id] < 0 ? 'neg' : ''}">${esc(money(balances[a.id]))}</span></div>`).join('');
   };
 
   root.innerHTML = `
-    <section class="hero" aria-label="Patrimoine">
+    <section class="hero" aria-label="Solde">
       <div class="hero-body">
-        <p class="hero-label">Patrimoine total</p>
-        <button type="button" class="hero-amount" data-act="privacy" aria-label="Patrimoine total. Toucher pour masquer ou afficher les montants.">${esc(formatNumber(total))}<small>FCFA</small></button>
-        <div class="split" aria-hidden="true"><span class="s-dispo" data-w="${share(g.dispo)}"></span><span class="s-place" data-w="${share(g.place)}"></span><span class="s-projet" data-w="${share(g.projet)}"></span></div>
-        <div class="hero-sub">
-          <span><i class="dot s-dispo"></i>Disponible<b class="num">${esc(formatNumber(g.dispo))}</b></span>
-          <span><i class="dot s-place"></i>Placé<b class="num">${esc(formatNumber(g.place))}</b></span>
-          <span><i class="dot s-projet"></i>Projet<b class="num">${esc(formatNumber(g.projet))}</b></span>
-        </div>
+        <p class="hero-label">${esc(heroLabel)}</p>
+        <p class="hero-amount">${esc(formatNumber(g.dispo))}<small>FCFA</small></p>
+        <div class="hero-sub"><span>Placé<b class="num">${esc(formatNumber(g.place))}</b></span><span>Projet<b class="num">${esc(formatNumber(g.projet))}</b></span></div>
       </div><div class="weave"></div>
     </section>
     <div class="quick">
@@ -296,20 +281,19 @@ function viewHome(root) {
       <button type="button" data-new="${TYPES.INCOME}">${icon('plus')}Entrée</button>
       <button type="button" data-new="${TYPES.TRANSFER}">${icon('swap')}Transfert</button>
     </div>
-    ${notice}
-    <section class="section"><div class="section-head"><h2>Mes comptes</h2><button type="button" class="link-btn" data-act="adjust">Ajuster</button></div>
-      <div class="panel">${group('dispo', 'Disponible', g.dispo, true)}${group('place', 'Placé', g.place, false)}${group('projet', 'Projet', g.projet, false)}</div></section>
-    <section class="section"><div class="section-head"><h2>Dernières opérations</h2>${state.txs.length > 5 ? '<a class="link-btn" href="#operations">Tout voir</a>' : ''}</div>
-      ${recent.length ? `<div class="panel">${recent.map(txRow).join('')}</div>` : '<p class="empty">Aucune opération. Touche « Dépense » pour commencer.</p>'}</section>
-    <section class="section"><h2>Ce mois-ci, en ${esc(mName)}</h2>
+    ${notices.join('')}
+    <section class="section"><h2>Bilan de ${esc(mName)}</h2>
       <dl class="stats">
         <div><dt>Entrées</dt><dd class="pos">+${esc(money(s.income))}</dd></div>
         <div><dt>Dépenses</dt><dd>−${esc(money(s.expense))}</dd></div>
-        <div><dt>Épargné</dt><dd>${esc(money(s.saved))}</dd></div>
-        <div class="left"><dt>Évolution du disponible</dt><dd class="${s.left < 0 ? 'neg' : s.left > 0 ? 'pos' : ''}">${s.left > 0 ? '+' : ''}${esc(money(s.left))}</dd></div>
-      </dl></section>`;
+        <div><dt>Mis de côté</dt><dd>${esc(money(s.saved))}</dd></div>
+        <div class="left"><dt>Reste du mois</dt><dd class="${s.left < 0 ? 'neg' : ''}">${esc(money(s.left))}</dd></div>
+      </dl></section>
+    <section class="section"><div class="section-head"><h2>Mes comptes</h2><button type="button" class="link-btn" data-act="adjust">Ajuster</button></div>
+      <div class="panel">${groupHtml('dispo', 'Disponible', g.dispo)}${groupHtml('place', 'Placé', g.place)}${groupHtml('projet', 'Projet', g.projet)}</div></section>
+    <section class="section"><div class="section-head"><h2>Dernières opérations</h2>${monthTx.length > 5 ? `<a class="link-btn" href="#operations">Voir les ${monthTx.length}</a>` : ''}</div>
+      ${monthTx.length ? `<div class="panel">${monthTx.slice(0, 5).map(txRow).join('')}</div>` : `<p class="empty">Rien de noté en ${esc(mName)}.</p>`}</section>`;
   $$('[data-new]', root).forEach((b) => { b.onclick = () => openTxForm(null, b.dataset.new); });
-  applyWidths(root);
   bindActs(root);
   bindTxRows(root);
 }
@@ -317,13 +301,12 @@ function viewHome(root) {
 function bindActs(root) {
   $$('[data-act=adjust]', root).forEach((b) => { b.onclick = openAdjust; });
   $$('[data-act=backup]', root).forEach((b) => { b.onclick = exportJson; });
-  $$('[data-act=privacy]', root).forEach((b) => { b.onclick = togglePrivacy; });
 }
 
 function openAdjust() {
   const balances = balancesAt(state.txs, state.opening, today());
   const rows = (group, title) => `<fieldset><legend class="legend">${title}</legend><div class="stack">${ACCOUNTS.filter((a) => a.group === group).map((a) =>
-    `<label class="adj-row"><span>${esc(a.label)}</span><input name="${a.id}" inputmode="numeric" autocomplete="off" value="${esc(rawNumber(balances[a.id]).replace('−', '-'))}"></label>`).join('')}</div></fieldset>`;
+    `<label class="adj-row"><span>${esc(a.label)}</span><input name="${a.id}" inputmode="numeric" autocomplete="off" value="${esc(formatNumber(balances[a.id]).replace('−', '-'))}"></label>`).join('')}</div></fieldset>`;
   openSheet('Ajuster mes soldes', `<p>Saisis ce qu'il y a vraiment aujourd'hui sur chaque compte, en FCFA. L'écart est reporté sur le solde de départ, sans créer d'opération.</p>
     ${rows('dispo', 'Disponible')}${rows('place', 'Placé')}${rows('projet', 'Projet')}`,
   '<button type="submit" class="btn primary">Enregistrer les soldes</button>', (d) => {
@@ -344,30 +327,24 @@ function openAdjust() {
 }
 
 /* ---------- Opérations ---------- */
-const TYPE_TABS = [['', 'Tout'], [TYPES.EXPENSE, 'Dépenses'], [TYPES.INCOME, 'Entrées'], [TYPES.TRANSFER, 'Transferts']];
 function viewOps(root) {
   const f = state.filters;
-  const known = [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES].map((c) => c.value);
-  const extra = [...new Set(state.txs.map((t) => t.category).filter((c) => c && !known.includes(c)))];
+  const monthTx = inMonth(state.txs, state.month);
+  const cats = [...new Set(monthTx.map((t) => t.category).filter(Boolean))].sort();
   const option = (value, label, cur) => `<option value="${esc(value)}" ${value === cur ? 'selected' : ''}>${esc(label)}</option>`;
-  const tags = [];
-  if (f.account) tags.push(['account', `Compte : ${accountLabel(f.account)}`]);
-  if (f.category) tags.push(['category', categoryLabel(f.category)]);
   root.innerHTML = `
     <div class="filters">
-      <fieldset class="wide"><legend class="vh">Type d'opération</legend><div class="seg seg4" id="f-type">${TYPE_TABS.map(([v, l]) => `<label><input type="radio" name="ftype" value="${esc(v)}" ${v === f.type ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>
       <label class="field wide"><span class="vh">Rechercher dans les notes et catégories</span><input type="search" id="f-q" placeholder="Rechercher une note, une catégorie…" value="${esc(f.q)}"></label>
+      <label class="field"><span class="vh">Type</span><select id="f-type">${option('', 'Type : tous', f.type)}${Object.values(TYPES).map((t) => option(t, t, f.type)).join('')}</select></label>
       <label class="field"><span class="vh">Compte</span><select id="f-account">${option('', 'Compte : tous', f.account)}${ACCOUNTS.map((a) => option(a.id, a.label, f.account)).join('')}</select></label>
-      <label class="field"><span class="vh">Catégorie</span><select id="f-category">${option('', 'Catégorie : toutes', f.category)}${[...known, ...extra].map((c) => option(c, categoryLabel(c), f.category)).join('')}</select></label>
-      ${tags.length ? `<div class="tags wide">${tags.map(([k, l]) => `<button type="button" class="tag" data-clear="${k}" aria-label="Retirer le filtre ${esc(l)}">${esc(l)}${icon('x')}</button>`).join('')}</div>` : ''}
+      <label class="field wide"><span class="vh">Catégorie</span><select id="f-category">${option('', 'Catégorie : toutes', f.category)}${cats.map((c) => option(c, categoryLabel(c), f.category)).join('')}</select></label>
+      <button type="button" class="btn primary wide" id="ops-add">${icon('plus')}Noter une opération</button>
     </div>
     <p class="section small muted" id="ops-count" role="status"></p>
     <div id="ops-list"></div>`;
-  $('#f-q', root).addEventListener('input', (e) => { f.q = e.target.value; renderOpsList(); });
-  $('#f-type', root).addEventListener('change', (e) => { f.type = e.target.value; renderOpsList(); });
-  $('#f-account', root).addEventListener('change', (e) => { f.account = e.target.value; viewOps(root); });
-  $('#f-category', root).addEventListener('change', (e) => { f.category = e.target.value; viewOps(root); });
-  $$('[data-clear]', root).forEach((b) => { b.onclick = () => { f[b.dataset.clear] = ''; viewOps(root); }; });
+  const bind = (id, key, ev = 'change') => $(id, root).addEventListener(ev, (e) => { f[key] = e.target.value; renderOpsList(); });
+  bind('#f-q', 'q', 'input'); bind('#f-type', 'type'); bind('#f-account', 'account'); bind('#f-category', 'category');
+  $('#ops-add', root).onclick = () => openTxForm();
   renderOpsList();
 }
 function renderOpsList() {
@@ -418,35 +395,13 @@ function viewBudgets(root) {
       <section class="section"><div class="section-head"><h2>Par catégorie</h2><button type="button" class="link-btn" id="b-edit">Modifier</button></div>
       <div class="panel">${rows.map((r) => `<div class="budget"><div class="budget-top"><span>${esc(categoryLabel(r.category))}</span><span class="num">${esc(formatNumber(r.spent))} / ${esc(formatNumber(r.limit))}</span></div>
         <div class="track" aria-hidden="true"><span class="fill ${r.state}" data-w="${r.ratio * 100}"></span></div>${stateLine(r)}</div>`).join('')}</div></section>
-      ${none.length ? `<section class="section"><h2>Sans plafond</h2><div class="panel"><p class="small muted tip">Touche une catégorie pour lui fixer un plafond.</p>${none.map(([c, v]) => (c === SAVINGS_CATEGORY
-        ? `<div class="row"><span>${esc(categoryLabel(c))}</span><span class="amt num">${esc(money(v))}</span></div>`
-        : `<button type="button" class="row tx" data-cap="${esc(c)}"><span class="tx-main"><span class="tx-title">${esc(categoryLabel(c))}</span></span><span class="amt num">${esc(money(v))}</span></button>`)).join('')}</div></section>` : ''}`;
+      ${none.length ? `<section class="section"><h2>Sans plafond</h2><div class="panel">${none.map(([c, v]) => `<div class="row"><span>${esc(categoryLabel(c))}</span><span class="amt num">${esc(money(v))}</span></div>`).join('')}</div></section>` : ''}`;
   }
   $('#b-edit', root).onclick = openBudgetEdit;
-  $$('[data-cap]', root).forEach((b) => { b.onclick = () => openBudgetOne(b.dataset.cap); });
   applyWidths(root);
 }
-function openBudgetOne(c) {
-  const cur = state.budgets[c];
-  openSheet(`Plafond : ${categoryLabel(c)}`,
-    `<label class="field"><span>Plafond mensuel (FCFA)</span><div class="amount-wrap"><input class="amount-input" name="v" inputmode="numeric" autocomplete="off" value="${cur ? esc(rawNumber(cur)) : ''}"><span class="unit">FCFA</span></div></label><p class="err" data-err="v"></p>`,
-    '<button type="submit" class="btn primary">Enregistrer le plafond</button>', (d) => {
-      const form = $('form', d);
-      bindAmount(form.elements.v);
-      form.elements.v.focus();
-      form.addEventListener('submit', async () => {
-        const n = parseAmount(form.elements.v.value);
-        if (!n || n <= 0) { $('[data-err=v]', d).textContent = 'Saisis un montant supérieur à 0.'; return; }
-        await db.setMeta('budgets', { ...state.budgets, [c]: n });
-        closeSheet();
-        await load();
-        render();
-        toast('Plafond enregistré.');
-      });
-    });
-}
 function openBudgetEdit() {
-  const fields = EXPENSE_CATEGORIES.map((c) => `<label class="adj-row"><span>${esc(c.label)}</span><input name="${esc(c.value)}" inputmode="numeric" autocomplete="off" placeholder="Aucun" value="${state.budgets[c.value] ? esc(rawNumber(state.budgets[c.value])) : ''}"></label>`).join('');
+  const fields = EXPENSE_CATEGORIES.map((c) => `<label class="adj-row"><span>${esc(c.label)}</span><input name="${esc(c.value)}" inputmode="numeric" autocomplete="off" placeholder="Aucun" value="${state.budgets[c.value] ? esc(formatNumber(state.budgets[c.value])) : ''}"></label>`).join('');
   openSheet('Plafonds mensuels', `<p>Montants en FCFA, valables chaque mois. Laisse vide pour ne pas fixer de plafond.</p><div class="stack">${fields}</div>`,
     '<button type="submit" class="btn primary">Enregistrer les plafonds</button>', (d) => {
       const form = $('form', d);
@@ -468,11 +423,7 @@ function openBudgetEdit() {
 
 /* ---------- Analyse ---------- */
 function viewAnalysis(root) {
-  const spent = Object.entries(spentByCategory(state.txs, state.month)).filter(([c]) => c !== SAVINGS_CATEGORY).sort((a, b) => b[1] - a[1]);
-  const saved = monthSummary(state.txs, state.month).saved;
-  const series = state.txs.length ? netWorthSeries(state.txs, state.opening, state.month, 6) : [];
-  const serieMax = Math.max(1, ...series.map((x) => x.value));
-  const monthShort = (m) => monthName(m, { month: 'short' }).replace('.', '');
+  const spent = Object.entries(spentByCategory(state.txs, state.month)).sort((a, b) => b[1] - a[1]);
   const total = spent.reduce((n, [, v]) => n + v, 0);
   const max = spent[0]?.[1] || 1;
   const endDate = periodEnd();
@@ -486,7 +437,7 @@ function viewAnalysis(root) {
 
   root.innerHTML = `
     <section class="section"><h2>Où part l'argent en ${esc(name)}</h2>
-      ${spent.length ? `<p class="small muted">${esc(money(total))} dépensés${saved > 0 ? `, et ${esc(money(saved))} mis de côté (non compté ici)` : ''}.</p>
+      ${spent.length ? `<p class="small muted">${esc(money(total))} sortis, tontine et épargne comprises.</p>
       <div class="panel">${spent.map(([c, v]) => `<div class="hbar"><div class="hbar-top"><span>${esc(categoryLabel(c))}</span><span class="num"><b>${esc(formatNumber(v))}</b> <span class="muted small">${Math.round(v / total * 100)} %</span></span></div>
         <div class="track" aria-hidden="true"><span class="fill" data-w="${v / max * 100}"></span></div></div>`).join('')}</div>`
     : `<p class="empty">Aucune dépense en ${esc(name)}.</p>`}</section>
@@ -495,11 +446,6 @@ function viewAnalysis(root) {
       <div class="week" aria-label="Touche une barre pour voir le montant du jour">${days.map((d) => `<button type="button" data-day="${d.date}" data-amt="${d.amount}" aria-pressed="false" aria-label="${esc(dayLetter(d.date))}, ${esc(dayName(d.date))} : ${esc(money(d.amount))}"><span class="col" data-h="${d.amount / weekMax * 80}"></span>${esc(dayLetter(d.date))}</button>`).join('')}</div>
       <details class="more"><summary>Voir en tableau</summary><table><thead><tr><th scope="col">Jour</th><th scope="col">Dépenses</th></tr></thead><tbody>${days.map((d) => `<tr><td>${esc(dayName(d.date))}</td><td class="num">${esc(money(d.amount))}</td></tr>`).join('')}</tbody></table></details>
     </section>
-    ${series.length ? `<section class="section"><h2>Mon patrimoine, mois par mois</h2>
-      <p class="small muted">Tout ce que tu possèdes à la fin de chaque mois.</p>
-      <div class="week six">${series.map((x) => `<div class="mcol"><span class="col" data-h="${Math.max(0, x.value) / serieMax * 80}"></span><span>${esc(monthShort(x.month))}</span></div>`).join('')}</div>
-      <details class="more" open><summary>Voir les montants</summary><table><thead><tr><th scope="col">Fin de</th><th scope="col">Patrimoine</th></tr></thead><tbody>${series.map((x) => `<tr><td>${esc(monthName(x.month))}</td><td class="num">${esc(money(x.value))}</td></tr>`).join('')}</tbody></table></details>
-    </section>` : ''}
     <section class="section"><h2>Flux par compte en ${esc(name)}</h2>
       ${flows.length ? `<p class="small muted">Transferts compris.</p><div class="panel">${flows.map((f) => `<div class="hbar"><div class="hbar-top"><b>${esc(accountLabel(f.id))}</b><span class="num ${f.in - f.out < 0 ? 'neg' : ''}">Net ${esc(formatNumber(f.in - f.out))}</span></div>
         <div class="flow-line"><span>Entré</span><div class="track" aria-hidden="true"><span class="fill in" data-w="${f.in / flowMax * 100}"></span></div><span class="num">${esc(formatNumber(f.in))}</span></div>
@@ -539,10 +485,6 @@ async function viewSettings(root) {
     <section class="section"><h2>Soldes et budgets</h2><div class="panel"><div class="stack">
       <button type="button" class="btn" data-act="adjust">Ajuster mes soldes</button>
       <button type="button" class="btn" id="s-budgets">Modifier les plafonds</button></div></div></section>
-    <section class="section"><h2>Confidentialité</h2><div class="panel">
-      <p class="setting-text">Le bouton œil en haut de l'écran masque tous les montants. Utile en public ou quand quelqu'un regarde ton écran.</p>
-      <label class="check"><input type="checkbox" id="s-hide-start" ${state.hideOnStart ? 'checked' : ''}><span>Masquer les montants à chaque ouverture</span></label>
-    </div></section>
     <section class="section"><h2>Verrouillage</h2><div class="panel">
       <p class="setting-text">${lock ? "Activé. L'application se verrouille après 1 minute en arrière-plan." : 'Désactivé.'} ${secure ? "Le code empêche d'ouvrir l'application, mais ne chiffre pas les données." : "Indisponible : l'application doit être ouverte en HTTPS."}</p>
       <div class="stack">${lock
@@ -557,13 +499,12 @@ async function viewSettings(root) {
       <div class="stack">${installEvent && !standalone ? '<button type="button" class="btn primary" id="s-install">Installer l\'application</button>' : ''}${persisted ? '' : '<button type="button" class="btn" id="s-persist">Protéger le stockage</button>'}</div>
     </div></section>
     <section class="section"><h2>Effacement</h2><div class="panel"><div class="stack"><button type="button" class="btn danger" id="s-erase">Effacer toutes mes données</button></div></div></section>
-    <p class="section small muted">Budget FCFA, version 3.0</p>`;
+    <p class="section small muted">Budget FCFA, version 2.0</p>`;
   bindActs(root);
   $('#s-json', root).onclick = exportJson;
   $('#s-csv', root).onclick = exportCsv;
   $('#s-import', root).onchange = importFile;
   $('#s-budgets', root).onclick = openBudgetEdit;
-  $('#s-hide-start', root).onchange = async (e) => { state.hideOnStart = e.target.checked; await db.setMeta('hideOnStart', e.target.checked); };
   $('#s-erase', root).onclick = () => openErase(false);
   $('#s-theme', root).onchange = async (e) => { await db.setMeta('theme', e.target.value); applyTheme(e.target.value); };
   if ($('#s-pin-on', root)) $('#s-pin-on', root).onclick = () => openPinSetup(null);
@@ -793,8 +734,7 @@ function render() {
   const v = state.view;
   $('#view-title').textContent = VIEWS[v];
   document.title = `${VIEWS[v]} - Budget FCFA`;
-  $('#month-nav').hidden = v === 'reglages' || v === 'accueil';
-  $('#fab').hidden = !['operations', 'budgets', 'analyse'].includes(v);
+  $('#month-nav').hidden = v === 'reglages';
   $('#month-label').textContent = monthName(state.month);
   $('#month-next').disabled = isCurrent();
   $$('.tabs a').forEach((a) => {
@@ -811,26 +751,10 @@ function route(moveFocus) {
   if (changed || !moveFocus) render();
   if (changed && moveFocus) { scrollTo(0, 0); $('#view-title').focus({ preventScroll: true }); }
 }
-function updateEye() {
-  const b = $('#privacy-btn');
-  b.setAttribute('aria-pressed', String(state.hide));
-  b.setAttribute('aria-label', state.hide ? 'Afficher les montants' : 'Masquer les montants');
-  $('use', b).setAttribute('href', state.hide ? '#i-eye-off' : '#i-eye');
-}
-async function togglePrivacy() {
-  state.hide = !state.hide;
-  updateEye();
-  try { await db.setMeta('privacy', state.hide); } catch { /* l'affichage reste valable pour cette session */ }
-  render();
-}
-$('#privacy-btn').onclick = togglePrivacy;
-$('#fab').onclick = () => openTxForm();
 $('#month-prev').onclick = () => { state.month = shiftMonth(state.month, -1); render(); };
 $('#month-next').onclick = () => { if (!isCurrent()) { state.month = shiftMonth(state.month, 1); render(); } };
 
 async function afterUnlock() {
-  if (state.hideOnStart) { state.hide = true; }
-  updateEye();
   route(false);
   const q = new URLSearchParams(location.search).get('noter');
   if (q) {
@@ -871,7 +795,6 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', async () =
     await db.openDb();
     applyTheme((await db.getMeta('theme')) || 'system');
     await load();
-    state.hide = state.hideOnStart || !!(await db.getMeta('privacy'));
     registerSw();
     const lock = await db.getMeta('lock');
     if (lock) {

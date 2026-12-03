@@ -41,11 +41,7 @@ export function openDb() {
         };
       }
     };
-    req.onsuccess = () => {
-      db = req.result;
-      db.onversionchange = () => db.close(); // Un autre onglet plus récent doit pouvoir mettre la base à jour.
-      resolve(db);
-    };
+    req.onsuccess = () => { db = req.result; resolve(db); };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error('blocked'));
   });
