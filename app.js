@@ -568,7 +568,7 @@ async function viewSettings(root) {
       <div class="stack">${installEvent && !standalone ? '<button type="button" class="btn primary" id="s-install">Installer l\'application</button>' : ''}${persisted ? '' : '<button type="button" class="btn" id="s-persist">Protéger le stockage</button>'}</div>
     </div></section>
     <section class="section"><h2>Effacement</h2><div class="panel"><div class="stack"><button type="button" class="btn danger" id="s-erase">Effacer toutes mes données</button></div></div></section>
-    <p class="section small muted">Budget FCFA, version 3.0</p>`;
+    <p class="section small muted">Budget FCFA, version 3.2</p>`;
   bindActs(root);
   $('#s-json', root).onclick = exportJson;
   $('#s-csv', root).onclick = exportCsv;
