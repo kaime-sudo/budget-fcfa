@@ -1,9 +1,10 @@
 // Lancer : node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   TYPES, normalizeTx, balancesAt, groupTotals, patrimoine, netWorthSeries, monthSummary, recentOrder,
-  EXPENSE_CATEGORIES, categoryLabel, categoryIcon, parseBackup, toCsv, openingFromReal, budgetRows,
+  EXPENSE_CATEGORIES, INCOME_CATEGORIES, ACCOUNTS, accountIcon, categoryLabel, categoryIcon, parseBackup, toCsv, openingFromReal, budgetRows,
 } from './core.js';
 
 const tx = (o) => normalizeTx({ type: TYPES.EXPENSE, amount: 1000, date: '2026-11-10', account: 'especes', category: 'Divers & Imprévus', ...o });
@@ -95,4 +96,21 @@ test('export CSV : les formules sont neutralisées', () => {
 test('budgets : état selon le seuil de 80 %', () => {
   const rows = budgetRows([tx({ amount: 850 })], '2026-11', { 'Divers & Imprévus': 1000 });
   assert.equal(rows[0].state, 'warn');
+});
+
+test('chaque pictogramme utilisé existe dans la bibliothèque d\'icônes de index.html', () => {
+  const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const has = (id) => html.includes(`<symbol id="i-${id}"`);
+  const used = new Set(['swap', 'check', 'eye', 'eye-off', 'plus', 'minus', 'x', 'arrow-up-right', 'arrow-down-left', 'alert']);
+  for (const c of EXPENSE_CATEGORIES) used.add(categoryIcon(c.value, TYPES.EXPENSE));
+  for (const c of INCOME_CATEGORIES) used.add(categoryIcon(c.value, TYPES.INCOME));
+  used.add(categoryIcon('Tontine & Épargne', TYPES.EXPENSE));
+  for (const a of ACCOUNTS) used.add(accountIcon(a.id));
+  used.add('a-cash'); used.add('a-invest'); used.add('a-flag');
+  const missing = [...used].filter((id) => !has(id));
+  assert.deepEqual(missing, [], `pictogrammes manquants : ${missing.join(', ')}`);
+});
+
+test('chaque catégorie de saisie a une description courte', () => {
+  for (const c of [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES]) assert.ok(c.hint && c.hint.length > 3, c.value);
 });

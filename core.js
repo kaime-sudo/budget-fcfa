@@ -1,4 +1,6 @@
 // Logique pure : aucun accès au DOM ni à IndexedDB, donc testable sous Node.
+// Dictionnaires sans prototype : « constructor » ou « toString » ne sont jamais pris pour une clé valide.
+const dict = (o = {}) => Object.assign(Object.create(null), o);
 export const ACCOUNTS = [
   { id: 'especes', label: 'Espèces', group: 'dispo' },
   { id: 'wave', label: 'Wave', group: 'dispo' },
@@ -12,37 +14,65 @@ export const ACCOUNTS = [
   { id: 'placement_autre', label: 'Autre placement', group: 'place' },
   { id: 'projet', label: 'Projet', group: 'projet' },
 ];
-const ACCOUNT_BY_ID = Object.fromEntries(ACCOUNTS.map((a) => [a.id, a]));
+const ACCOUNT_BY_ID = dict(Object.fromEntries(ACCOUNTS.map((a) => [a.id, a])));
 export const accountLabel = (id) => ACCOUNT_BY_ID[id]?.label ?? String(id);
+// Pictogramme du compte ; la couleur vient de la classe CSS portant l'identifiant du compte.
+const ACCOUNT_ICONS = dict({
+  especes: 'a-cash', wave: 'c-phone', orange: 'c-phone', mtn: 'c-phone', moov: 'c-phone', banque: 'a-bank',
+  placement_banque: 'a-invest', fcp: 'a-invest', brvm: 'a-invest', placement_autre: 'a-invest', projet: 'a-flag',
+});
+export const accountIcon = (id) => ACCOUNT_ICONS[id] ?? 'a-cash';
 export const accountGroup = (id) => ACCOUNT_BY_ID[id]?.group;
 
 export const SAVINGS_CATEGORY = 'Tontine & Épargne';
 export const EXPENSE_CATEGORIES = [
-  { value: 'Alimentation & Marché', label: 'Alimentation' },
-  { value: 'Transport & Carburant', label: 'Transport' },
-  { value: 'Logement & Factures (CIE/SODECI)', label: 'Logement, CIE, SODECI' },
-  { value: 'Communication & Data', label: 'Crédit et data' },
-  { value: 'Santé & Pharmacie', label: 'Santé' },
-  { value: 'Scolarité & Formation', label: 'Scolarité' },
-  { value: 'Loisirs & Sorties', label: 'Loisirs' },
-  { value: SAVINGS_CATEGORY, label: 'Tontine, épargne' },
-  { value: 'Divers & Imprévus', label: 'Divers' },
+  { value: 'Alimentation & Marché', label: 'Alimentation', hint: 'Marché, courses, restaurant' },
+  { value: 'Transport & Carburant', label: 'Transport', hint: 'Gbaka, taxi, carburant' },
+  { value: 'Logement & Factures (CIE/SODECI)', label: 'Logement, CIE, SODECI', hint: 'Loyer, CIE, SODECI' },
+  { value: 'Communication & Data', label: 'Crédit et data', hint: 'Crédit, Internet, forfaits' },
+  { value: 'Santé & Pharmacie', label: 'Santé', hint: 'Pharmacie, consultations' },
+  { value: 'Scolarité & Formation', label: 'Scolarité', hint: 'Formation, fournitures' },
+  { value: 'Loisirs & Sorties', label: 'Loisirs', hint: 'Sorties, divertissement' },
+  { value: 'Maison & Hygiène', label: 'Maison et hygiène', hint: 'Savon, papier, entretien' },
+  { value: 'Famille & Solidarité', label: 'Famille, solidarité', hint: 'Aide familiale, dons aux proches' },
+  { value: 'Dîme & Offrande', label: 'Dîme et offrande', hint: 'Dîme, offrandes' },
+  { value: 'Divers & Imprévus', label: 'Divers', hint: 'Imprévus, autres dépenses' },
 ];
 export const INCOME_CATEGORIES = [
-  { value: 'Apport / Salaire', label: 'Salaire, apport' },
-  { value: 'Vente & Activité', label: 'Vente, activité' },
-  { value: 'Remboursement', label: 'Remboursement' },
-  { value: 'Autre entrée', label: 'Autre' },
+  { value: 'Apport / Salaire', label: 'Salaire, apport', hint: 'Salaire, apport' },
+  { value: 'Vente & Activité', label: 'Vente, activité', hint: 'Vente, activité' },
+  { value: 'Remboursement', label: 'Remboursement', hint: 'Remboursement, dette reçue' },
+  { value: 'Autre entrée', label: 'Autre', hint: 'Cadeau, autre entrée' },
 ];
-const CATEGORY_LABELS = Object.fromEntries(
-  [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES].map((c) => [c.value, c.label]),
-);
+const CATEGORY_LABELS = dict(Object.fromEntries(
+  [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES, { value: SAVINGS_CATEGORY, label: 'Épargne (ancien)' }].map((c) => [c.value, c.label]),
+));
+// Les valeurs stockées ne changent jamais : aucune migration, aucune donnée réécrite.
+const CATEGORY_ICONS = dict({
+  'Alimentation & Marché': 'c-food',
+  'Transport & Carburant': 'c-transport',
+  'Logement & Factures (CIE/SODECI)': 'c-home',
+  'Communication & Data': 'c-phone',
+  'Santé & Pharmacie': 'c-health',
+  'Scolarité & Formation': 'c-school',
+  'Loisirs & Sorties': 'c-fun',
+  'Maison & Hygiène': 'c-clean',
+  'Famille & Solidarité': 'c-family',
+  'Dîme & Offrande': 'c-give',
+  'Divers & Imprévus': 'c-misc',
+  [SAVINGS_CATEGORY]: 'c-save',
+});
+export function categoryIcon(category, type) {
+  if (type === TYPES.TRANSFER) return 'swap';
+  if (type === TYPES.INCOME) return 'c-income';
+  return CATEGORY_ICONS[category] ?? 'c-misc';
+}
 export const categoryLabel = (v) => CATEGORY_LABELS[v] ?? String(v ?? 'Sans catégorie');
 
 export const TYPES = { EXPENSE: 'Dépense', INCOME: 'Entrée', TRANSFER: 'Transfert' };
 
-const LEGACY_MOBILE = { Wave: 'wave', 'Orange Money': 'orange', 'MTN Money': 'mtn', 'Moov Money': 'moov' };
-const LEGACY_INVEST = { Banque: 'placement_banque', FCP: 'fcp', BRVM: 'brvm', Autre: 'placement_autre' };
+const LEGACY_MOBILE = dict({ Wave: 'wave', 'Orange Money': 'orange', 'MTN Money': 'mtn', 'Moov Money': 'moov' });
+const LEGACY_INVEST = dict({ Banque: 'placement_banque', FCP: 'fcp', BRVM: 'brvm', Autre: 'placement_autre' });
 
 function resolveAccount(account, sub) {
   if (ACCOUNT_BY_ID[account]) return account;
@@ -65,6 +95,7 @@ export function isValidDate(s) {
 export function normalizeTx(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (!Object.values(TYPES).includes(raw.type)) return null;
+  if (typeof raw.amount !== 'number' && typeof raw.amount !== 'string') return null;
   const amount = Math.round(Number(raw.amount));
   if (!Number.isSafeInteger(amount) || amount <= 0) return null;
   if (!isValidDate(raw.date)) return null;
@@ -92,7 +123,7 @@ export function fingerprint(t) {
   return [t.type, t.amount, t.date, t.account, t.toAccount ?? '', t.category ?? '', t.note ?? '', t.timestamp].join('|');
 }
 
-const emptyBalances = () => Object.fromEntries(ACCOUNTS.map((a) => [a.id, 0]));
+const emptyBalances = () => dict(Object.fromEntries(ACCOUNTS.map((a) => [a.id, 0])));
 
 // Solde = solde de départ + toutes les opérations jusqu'à la date incluse, pas seulement celles du mois.
 export function balancesAt(txs, opening = {}, date = '9999-12-31') {
@@ -111,6 +142,36 @@ export function groupTotals(balances) {
   const totals = { dispo: 0, place: 0, projet: 0 };
   for (const a of ACCOUNTS) totals[a.group] += balances[a.id];
   return totals;
+}
+
+// Fonction unique du patrimoine : tout ce que tu possèdes, tous groupes confondus.
+// Un transfert déplace de l'argent d'un compte à l'autre : il ne change jamais ce total.
+export function patrimoine(balances) {
+  const g = groupTotals(balances);
+  return g.dispo + g.place + g.projet;
+}
+
+// Patrimoine à la fin de chacun des n derniers mois, mois courant inclus.
+export function netWorthSeries(txs, opening, endMonth, n = 6) {
+  const out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const month = shiftMonth(endMonth, -i);
+    out.push({ month, value: patrimoine(balancesAt(txs, opening, lastDayOfMonth(month))) });
+  }
+  return out;
+}
+
+// Catégories triées par fréquence d'usage récente, pour la saisie. L'ordre initial départage les égalités.
+export function recentOrder(txs, type, values, window = 80) {
+  const counts = dict();
+  let seen = 0;
+  const recent = [...txs].sort((a, b) => b.date.localeCompare(a.date) || (b.timestamp || 0) - (a.timestamp || 0));
+  for (const t of recent) {
+    if (t.type !== type || !t.category) continue;
+    if (++seen > window) break;
+    counts[t.category] = (counts[t.category] || 0) + 1;
+  }
+  return [...values].sort((a, b) => (counts[b] || 0) - (counts[a] || 0) || values.indexOf(a) - values.indexOf(b));
 }
 
 // Le solde saisi devient le point de référence, sans créer de fausse opération.
@@ -142,7 +203,7 @@ export function monthSummary(txs, month) {
 }
 
 export function spentByCategory(txs, month) {
-  const out = {};
+  const out = dict();
   for (const t of inMonth(txs, month)) {
     if (t.type === TYPES.EXPENSE) out[t.category] = (out[t.category] || 0) + t.amount;
   }
@@ -195,7 +256,7 @@ export function sevenDays(txs, endDate) {
 }
 
 export function accountFlows(txs, month) {
-  const f = {};
+  const f = dict();
   const add = (id, k, v) => { (f[id] ??= { id, in: 0, out: 0 })[k] += v; };
   for (const t of inMonth(txs, month)) {
     if (t.type === TYPES.INCOME) add(t.account, 'in', t.amount);
