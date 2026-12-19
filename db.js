@@ -71,7 +71,7 @@ export function eraseData(includeLock = false) {
   const tx = db.transaction(['transactions', 'meta'], 'readwrite');
   tx.objectStore('transactions').clear();
   const meta = tx.objectStore('meta');
-  ['opening', 'openingDone', 'budgets', 'lastBackup', 'quarantine', 'lastAccount'].forEach((k) => meta.delete(k));
+  ['opening', 'openingDone', 'budgets', 'lastBackup', 'quarantine', 'lastAccount', 'accounts', 'categories', 'reminders'].forEach((k) => meta.delete(k));
   if (includeLock) { meta.delete('lock'); meta.delete('lockFails'); }
   return done(tx);
 }

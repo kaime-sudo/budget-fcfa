@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   TYPES, normalizeTx, balancesAt, groupTotals, patrimoine, netWorthSeries, monthSummary, recentOrder,
-  EXPENSE_CATEGORIES, INCOME_CATEGORIES, ACCOUNTS, accountIcon, categoryLabel, categoryIcon, parseBackup, toCsv, openingFromReal, budgetRows,
+  EXPENSE_CATEGORIES, INCOME_CATEGORIES, ACCOUNTS, CATEGORY_ICON_CHOICES, accountIcon, categoryLabel, categoryIcon, parseBackup, toCsv, openingFromReal, budgetRows,
 } from './core.js';
 
 const tx = (o) => normalizeTx({ type: TYPES.EXPENSE, amount: 1000, date: '2026-11-10', account: 'especes', category: 'Divers & Imprévus', ...o });
@@ -101,7 +101,8 @@ test('budgets : état selon le seuil de 80 %', () => {
 test('chaque pictogramme utilisé existe dans la bibliothèque d\'icônes de index.html', () => {
   const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const has = (id) => html.includes(`<symbol id="i-${id}"`);
-  const used = new Set(['swap', 'check', 'eye', 'eye-off', 'plus', 'minus', 'x', 'arrow-up-right', 'arrow-down-left', 'alert']);
+  const used = new Set(['swap', 'check', 'eye', 'eye-off', 'plus', 'minus', 'x', 'arrow-up-right', 'arrow-down-left', 'alert', 'calc', 'calendar', 'bell', 'file', 'pencil', 'backspace', 'list', 'a-bank', 'a-cash', 'a-invest', 'a-flag', 'c-phone']);
+  for (const ic of CATEGORY_ICON_CHOICES) used.add(ic);
   for (const c of EXPENSE_CATEGORIES) used.add(categoryIcon(c.value, TYPES.EXPENSE));
   for (const c of INCOME_CATEGORIES) used.add(categoryIcon(c.value, TYPES.INCOME));
   used.add(categoryIcon('Tontine & Épargne', TYPES.EXPENSE));

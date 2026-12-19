@@ -5,6 +5,14 @@ import {
   shiftMonth, lastDayOfMonth, sevenDays, accountFlows, formatNumber as rawNumber, money as rawMoney, toCsv, parseBackup, weakPin,
 } from './core.js';
 import * as db from './db.js';
+import {
+  ACCOUNT_KINDS, GROUPS, REPEATS, isValidDate, setAccounts, cleanAccounts, newAccountId, accountUsage, accountKind,
+  setCategories, cleanCategories, categoriesConfig, newCategoryId, categoryUsage, isBuiltinCategory,
+  CATEGORY_ICON_CHOICES, summarizeTx, calendarMonth, normalizeReminder, reminderDates,
+  reminderStatus, settleReminder, upcomingReminders, buildReport, reportPeriod, addDays,
+} from './core.js';
+import { evaluate, toAmount } from './calc.js';
+import { toXlsx, toPdf, remindersToIcs } from './export.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -12,12 +20,12 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const icon = (n) => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const today = () => isoDate(new Date());
 const catBubble = (c, type = TYPES.EXPENSE, sm = false) => { const ic = categoryIcon(c, type); return `<span class="cat-ic ${sm ? 'sm' : ''} ${ic}">${icon(ic)}</span>`; };
-const accBubble = (id) => `<span class="acc-ic ${id}">${icon(accountIcon(id))}</span>`;
+const accBubble = (id) => `<span class="acc-ic ${id} k-${accountKind(id)}">${icon(accountIcon(id))}</span>`;
 
 const VIEWS = { accueil: 'Mon argent', operations: 'Opérations', budgets: 'Budgets', analyse: 'Analyse', reglages: 'Réglages' };
 const state = {
-  txs: [], opening: {}, openingDone: false, budgets: {}, lastBackup: null, lastAccount: 'especes', quarantine: [], hide: false, hideOnStart: false,
-  month: monthOf(new Date()), view: 'accueil', filters: { q: '', type: '', account: '', category: '' }, selectedDay: null,
+  txs: [], opening: {}, openingDone: false, budgets: {}, lastBackup: null, lastAccount: 'especes', quarantine: [], hide: false, hideOnStart: false, reminders: [], opsMode: 'list', calDay: null, pendingReminder: null, opsLimit: 200,
+  month: monthOf(new Date()), view: 'accueil', filters: { q: '', type: '', account: '', category: '', scope: 'month' }, selectedDay: null,
 };
 let installEvent = null;
 let locked = false;
@@ -52,6 +60,9 @@ function bindAmount(input) {
 
 async function load() {
   state.txs = await db.allTx();
+  setAccounts(cleanAccounts(await db.getMeta('accounts')));
+  setCategories(cleanCategories(await db.getMeta('categories')));
+  state.reminders = ((await db.getMeta('reminders')) || []).map(normalizeReminder).filter(Boolean);
   state.opening = (await db.getMeta('opening')) || {};
   state.openingDone = !!(await db.getMeta('openingDone'));
   state.budgets = (await db.getMeta('budgets')) || {};
@@ -65,6 +76,7 @@ async function load() {
 let toastTimer;
 function toast(msg, action) {
   const el = $('#toast');
+  if (!el) return;
   const sheet = $('#sheet');
   if (sheet.open && el.parentElement !== sheet) sheet.append(el);
   else if (!sheet.open && el.parentElement !== document.body) document.body.append(el);
@@ -80,6 +92,8 @@ function hideToast() { $('#toast').classList.remove('show'); }
 const sheet = () => $('#sheet');
 function openSheet(title, bodyHtml, footHtml, onMount) {
   const d = sheet();
+  const t = $('#toast');
+  if (t && d.contains(t)) document.body.append(t); // sinon le message disparaît avec l'ancien contenu de la feuille
   d.innerHTML = `<form class="sheet-form" novalidate>
     <div class="sheet-head"><h2 id="sheet-title">${esc(title)}</h2>
       <button type="button" class="icon-btn" data-close aria-label="Fermer">${icon('x')}</button></div>
@@ -111,7 +125,7 @@ function accChips(name, ids, selected) {
   return ids.map((a) => `<label><input type="radio" name="${name}" value="${esc(a.id)}" ${a.id === selected ? 'checked' : ''}><span>${icon(accountIcon(a.id))}${esc(a.label)}</span></label>`).join('');
 }
 function accountPicker(name, legend, selected) {
-  const pick = (g) => ACCOUNTS.filter((a) => g.includes(a.group));
+  const pick = (g) => ACCOUNTS.filter((a) => g.includes(a.group) && (!a.archived || a.id === selected));
   return `<fieldset><legend class="legend">${legend}</legend><div class="chips">${accChips(name, pick(['dispo']), selected)}</div>
     <p class="sub-legend">Placements et projet</p><div class="chips">${accChips(name, pick(['place', 'projet']), selected)}</div>
     <p class="err" data-err="${name}"></p></fieldset>`;
@@ -136,8 +150,10 @@ function txFields(type, tx) {
 }
 const SAVE_LABEL = { [TYPES.EXPENSE]: 'Enregistrer la dépense', [TYPES.INCOME]: "Enregistrer l'entrée", [TYPES.TRANSFER]: 'Enregistrer le transfert' };
 
-function openTxForm(existing, presetType = TYPES.EXPENSE) {
-  const tx = existing ? { ...existing } : { type: presetType, date: today(), account: state.lastAccount };
+function openTxForm(existing, presetType = TYPES.EXPENSE, prefill = null) {
+  state.pendingReminder = prefill?.reminderId ?? null;
+  const tx = existing ? { ...existing } : { type: presetType, date: today(), account: state.lastAccount, ...(prefill ?? {}) };
+  if (!ACCOUNTS.some((a) => a.id === tx.account)) tx.account = state.lastAccount;
   const editing = !!existing;
   const yesterday = isoDate(new Date(Date.now() - 864e5));
   const body = `
@@ -147,6 +163,7 @@ function openTxForm(existing, presetType = TYPES.EXPENSE) {
     <label class="field"><span>Montant</span><div class="amount-wrap">
       <input class="amount-input" name="amount" inputmode="numeric" autocomplete="off" aria-describedby="err-amount" value="${tx.amount ? esc(rawNumber(tx.amount)) : ''}"><span class="unit">FCFA</span></div>
       <p class="err" id="err-amount" data-err="amount"></p></label>
+    <div class="calc-row"><button type="button" class="btn compact" id="calc-toggle" aria-expanded="false">${icon('calc')}Calculatrice</button></div><div id="calc-box" hidden></div>
     <div id="tx-fields">${txFields(tx.type, tx)}</div>
     <fieldset><legend class="legend">Date</legend><div class="date-row">
       <button type="button" class="btn compact" data-date="${today()}">Aujourd'hui</button>
@@ -160,6 +177,15 @@ function openTxForm(existing, presetType = TYPES.EXPENSE) {
     const amount = form.elements.amount;
     bindAmount(amount);
     if (!editing) amount.focus();
+    const box = $('#calc-box', d);
+    $('#calc-toggle', d).onclick = (e) => {
+      box.hidden = !box.hidden;
+      e.currentTarget.setAttribute('aria-expanded', String(!box.hidden));
+      if (!box.hidden && !box.dataset.ready) {
+        box.dataset.ready = '1';
+        mountCalc(box, { initial: amount.value, onUse: (n) => { amount.value = rawNumber(n); amount.dispatchEvent(new Event('input', { bubbles: true })); box.hidden = true; $('#calc-toggle', d).setAttribute('aria-expanded', 'false'); } });
+      }
+    };
     form.addEventListener('change', (e) => {
       if (e.target.name !== 'type') return;
       const account = form.elements.account?.value || tx.account;
@@ -201,12 +227,17 @@ async function saveTx(form, existing) {
   try {
     const id = await db.putTx(tx);
     await db.setMeta('lastAccount', tx.account);
+    const rid = existing ? null : state.pendingReminder;
+    const prevRem = state.reminders;
+    state.pendingReminder = null;
+    if (rid) await db.setMeta('reminders', settleReminder(prevRem, rid));
     closeSheet();
     await load();
     navigator.storage?.persist?.().catch(() => {});
     state.month = month;
     render();
     let msg = `${type} de ${money(amount)} ${existing ? 'modifiée' : 'enregistrée'}.`;
+    if (rid) msg = `${msg} Rappel mis à jour.`;
     if (type === TYPES.TRANSFER) msg = `Transfert de ${money(amount)} ${existing ? 'modifié' : 'enregistré'}.`;
     if (type === TYPES.INCOME) msg = `Entrée de ${money(amount)} ${existing ? 'modifiée' : 'enregistrée'}.`;
     if (limit && type === TYPES.EXPENSE) {
@@ -215,7 +246,7 @@ async function saveTx(form, existing) {
       if (after !== before && after === 'over') msg += ` Budget ${categoryLabel(tx.category)} dépassé de ${money(spent - limit)}.`;
       else if (after !== before && after === 'warn') msg += ` Budget ${categoryLabel(tx.category)} : reste ${money(limit - spent)}.`;
     }
-    toast(msg, existing ? null : { label: 'Annuler', run: async () => { await db.deleteTx(id); await load(); render(); toast('Opération annulée.'); } });
+    toast(msg, existing ? null : { label: 'Annuler', run: async () => { await db.deleteTx(id); if (rid) await db.setMeta('reminders', prevRem); await load(); render(); toast('Opération annulée.'); } });
   } catch (err) {
     setErr('date', `Enregistrement impossible (${err.name}). Vérifie l'espace libre du téléphone.`);
   }
@@ -262,6 +293,7 @@ function viewHome(root) {
   const s = monthSummary(state.txs, cur);
   const mName = monthName(cur, { month: 'long' });
   const recent = sortTx(state.txs).slice(0, 5);
+  const due = upcomingReminders(state.reminders, today(), 14);
   const alerts = budgetRows(state.txs, cur, state.budgets).filter((r) => r.state !== 'ok');
   const over = alerts.filter((r) => r.state === 'over').length;
   const share = (v) => (total > 0 ? Math.max(0, v) / total * 100 : 0);
@@ -282,8 +314,8 @@ function viewHome(root) {
 
   const group = (key, label, sum, open) => {
     const accs = ACCOUNTS.filter((a) => a.group === key);
-    const shown = accs.filter((a) => key === 'dispo' || balances[a.id] !== 0);
-    const empty = accs.filter((a) => !shown.includes(a));
+    const shown = accs.filter((a) => (key === 'dispo' && !a.archived) || balances[a.id] !== 0);
+    const empty = accs.filter((a) => !shown.includes(a) && !a.archived);
     return `<details class="acc-group" ${open ? 'open' : ''}><summary><span class="grp">${icon(key === 'dispo' ? 'a-cash' : key === 'place' ? 'a-invest' : 'a-flag')}${label}</span><span class="num">${esc(money(sum))}</span></summary>
       ${shown.map((a) => `<div class="row"><span class="acc-line">${accBubble(a.id)}<span>${esc(a.label)}</span></span><span class="amt num ${balances[a.id] < 0 ? 'neg' : ''}">${esc(money(balances[a.id]))}</span></div>`).join('')}
       ${empty.length ? `<p class="small muted acc-empty">À 0 : ${esc(empty.map((a) => a.label).join(', '))}</p>` : ''}</details>`;
@@ -306,8 +338,12 @@ function viewHome(root) {
       <button type="button" class="qa out" data-new="${TYPES.EXPENSE}"><span class="qa-ic">${icon('arrow-up-right')}</span>Dépense</button>
       <button type="button" class="qa in" data-new="${TYPES.INCOME}"><span class="qa-ic">${icon('arrow-down-left')}</span>Entrée</button>
       <button type="button" class="qa tr" data-new="${TYPES.TRANSFER}"><span class="qa-ic">${icon('swap')}</span>Transfert</button>
+      <button type="button" class="qa calc" data-act="calc"><span class="qa-ic">${icon('calc')}</span>Calcul</button>
     </div>
     ${notice}
+    <section class="section"><div class="section-head"><h2>À venir</h2><button type="button" class="link-btn" data-act="reminder-new">Ajouter un rappel</button></div>
+      ${due.length ? `<div class="panel">${due.slice(0, 3).map(reminderRow).join('')}</div>${state.reminders.length > 3 || due.length > 3 ? `<button type="button" class="link-btn" data-act="reminders">Voir les ${state.reminders.length} rappels</button>` : ''}`
+        : `<p class="empty">${state.reminders.length ? 'Rien à payer dans les 14 prochains jours.' : 'Aucun rappel de dépense. Ajoutes-en un pour ne plus oublier un loyer ou une facture.'}</p>${state.reminders.length ? '<button type="button" class="link-btn" data-act="reminders">Voir mes rappels</button>' : ''}`}</section>
     <section class="section"><div class="section-head"><h2>Mes comptes</h2><button type="button" class="link-btn" data-act="adjust">Ajuster</button></div>
       <div class="panel">${group('dispo', 'Disponible', g.dispo, true)}${group('place', 'Placé', g.place, false)}${group('projet', 'Projet', g.projet, false)}</div></section>
     <section class="section"><div class="section-head"><h2>Dernières opérations</h2>${state.txs.length > 5 ? '<a class="link-btn" href="#operations">Tout voir</a>' : ''}</div>
@@ -323,17 +359,22 @@ function viewHome(root) {
   applyWidths(root);
   bindActs(root);
   bindTxRows(root);
+  bindRem(root);
 }
 
 function bindActs(root) {
   $$('[data-act=adjust]', root).forEach((b) => { b.onclick = openAdjust; });
   $$('[data-act=backup]', root).forEach((b) => { b.onclick = exportJson; });
   $$('[data-act=privacy]', root).forEach((b) => { b.onclick = togglePrivacy; });
+  $$('[data-act=calc]', root).forEach((b) => { b.onclick = openCalculator; });
+  $$('[data-act=reminders]', root).forEach((b) => { b.onclick = openReminders; });
+  $$('[data-act=reminder-new]', root).forEach((b) => { b.onclick = () => openReminderForm(null); });
+  $$('[data-act=report]', root).forEach((b) => { b.onclick = openReport; });
 }
 
 function openAdjust() {
   const balances = balancesAt(state.txs, state.opening, today());
-  const rows = (group, title) => `<fieldset><legend class="legend">${title}</legend><div class="stack">${ACCOUNTS.filter((a) => a.group === group).map((a) =>
+  const rows = (group, title) => `<fieldset><legend class="legend">${title}</legend><div class="stack">${ACCOUNTS.filter((a) => a.group === group && (!a.archived || balances[a.id] !== 0)).map((a) =>
     `<label class="adj-row"><span>${esc(a.label)}</span><input name="${a.id}" inputmode="numeric" autocomplete="off" value="${esc(rawNumber(balances[a.id]).replace('−', '-'))}"></label>`).join('')}</div></fieldset>`;
   openSheet('Ajuster mes soldes', `<p>Saisis ce qu'il y a vraiment aujourd'hui sur chaque compte, en FCFA. L'écart est reporté sur le solde de départ, sans créer d'opération.</p>
     ${rows('dispo', 'Disponible')}${rows('place', 'Placé')}${rows('projet', 'Projet')}`,
@@ -342,7 +383,7 @@ function openAdjust() {
     $$('input', d).forEach(bindAmount);
     form.addEventListener('submit', async () => {
       const real = {};
-      for (const a of ACCOUNTS) real[a.id] = parseAmount(form.elements[a.id].value) ?? 0;
+      for (const a of ACCOUNTS) real[a.id] = form.elements[a.id] ? (parseAmount(form.elements[a.id].value) ?? 0) : balances[a.id];
       const opening = openingFromReal(real, state.txs, today());
       await db.setMeta('opening', opening);
       await db.setMeta('openingDone', true);
@@ -354,9 +395,18 @@ function openAdjust() {
   });
 }
 
-/* ---------- Opérations ---------- */
+/* ---------- Opérations : liste avec totaux, ou calendrier ---------- */
 const TYPE_TABS = [['', 'Tout'], [TYPES.EXPENSE, 'Dépenses'], [TYPES.INCOME, 'Entrées'], [TYPES.TRANSFER, 'Transferts']];
+const dayNameY = (s) => new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(parseDate(s));
+const compact = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1).replace('.', ',')}M` : n >= 1000 ? `${(Math.round(n / 100) / 10).toString().replace('.', ',')}k` : String(n));
+
 function viewOps(root) {
+  root.innerHTML = `<div class="filters"><fieldset class="wide"><legend class="vh">Affichage</legend><div class="seg seg2" id="ops-mode">${[['list', 'Liste', 'list'], ['cal', 'Calendrier', 'calendar']].map(([v, l, ic]) => `<label><input type="radio" name="omode" value="${v}" ${v === state.opsMode ? 'checked' : ''}><span>${icon(ic)}${l}</span></label>`).join('')}</div></fieldset></div><div id="ops-body"></div>`;
+  $('#ops-mode', root).addEventListener('change', (e) => { state.opsMode = e.target.value; viewOps(root); });
+  (state.opsMode === 'cal' ? viewCalendar : viewOpsList)($('#ops-body', root));
+}
+
+function viewOpsList(root) {
   const f = state.filters;
   const known = [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES].map((c) => c.value);
   const extra = [...new Set(state.txs.map((t) => t.category).filter((c) => c && !known.includes(c)))];
@@ -370,35 +420,113 @@ function viewOps(root) {
       <label class="field wide"><span class="vh">Rechercher dans les notes et catégories</span><input type="search" id="f-q" placeholder="Rechercher une note, une catégorie…" value="${esc(f.q)}"></label>
       <label class="field"><span class="vh">Compte</span><select id="f-account">${option('', 'Compte : tous', f.account)}${ACCOUNTS.map((a) => option(a.id, a.label, f.account)).join('')}</select></label>
       <label class="field"><span class="vh">Catégorie</span><select id="f-category">${option('', 'Catégorie : toutes', f.category)}${[...known, ...extra].map((c) => option(c, categoryLabel(c), f.category)).join('')}</select></label>
+      <label class="field wide"><span class="vh">Période</span><select id="f-scope">${option('month', `Période : ${monthName(state.month)}`, f.scope)}${option('all', 'Période : tous les mois', f.scope)}</select></label>
       ${tags.length ? `<div class="tags wide">${tags.map(([k, l]) => `<button type="button" class="tag" data-clear="${k}" aria-label="Retirer le filtre ${esc(l)}">${esc(l)}${icon('x')}</button>`).join('')}</div>` : ''}
     </div>
+    <div id="ops-totals"></div>
     <p class="section small muted" id="ops-count" role="status"></p>
     <div id="ops-list"></div>`;
-  $('#f-q', root).addEventListener('input', (e) => { f.q = e.target.value; renderOpsList(); });
-  $('#f-type', root).addEventListener('change', (e) => { f.type = e.target.value; renderOpsList(); });
-  $('#f-account', root).addEventListener('change', (e) => { f.account = e.target.value; viewOps(root); });
-  $('#f-category', root).addEventListener('change', (e) => { f.category = e.target.value; viewOps(root); });
-  $$('[data-clear]', root).forEach((b) => { b.onclick = () => { f[b.dataset.clear] = ''; viewOps(root); }; });
+  $('#f-q', root).addEventListener('input', (e) => { f.q = e.target.value; state.opsLimit = 200; renderOpsList(); });
+  $('#f-type', root).addEventListener('change', (e) => { f.type = e.target.value; state.opsLimit = 200; renderOpsList(); });
+  $('#f-account', root).addEventListener('change', (e) => { f.account = e.target.value; state.opsLimit = 200; viewOpsList(root); });
+  $('#f-category', root).addEventListener('change', (e) => { f.category = e.target.value; state.opsLimit = 200; viewOpsList(root); });
+  $('#f-scope', root).addEventListener('change', (e) => { f.scope = e.target.value; state.opsLimit = 200; viewOpsList(root); });
+  $$('[data-clear]', root).forEach((b) => { b.onclick = () => { f[b.dataset.clear] = ''; viewOpsList(root); }; });
   renderOpsList();
 }
-function renderOpsList() {
+
+function opsFiltered() {
   const f = state.filters;
   const q = f.q.trim().toLocaleLowerCase('fr');
-  const base = inMonth(state.txs, state.month);
+  const base = f.scope === 'all' ? state.txs : inMonth(state.txs, state.month);
   const list = sortTx(base).filter((t) => (!f.type || t.type === f.type)
     && (!f.account || t.account === f.account || t.toAccount === f.account)
     && (!f.category || t.category === f.category)
     && (!q || `${t.note} ${categoryLabel(t.category)} ${t.category} ${accountLabel(t.account)}`.toLocaleLowerCase('fr').includes(q)));
-  $('#ops-count').textContent = `${list.length} opération${list.length > 1 ? 's' : ''} en ${monthName(state.month)}. Touche une ligne pour la modifier.`;
+  return { base, list };
+}
+
+// Totaux de la sélection : global et par compte. Les transferts ne sont ni une entrée ni une dépense.
+function totalsHtml(list, filtering) {
+  if (!list.length) return '';
+  const s = summarizeTx(list);
+  const nT = list.filter((t) => t.type === TYPES.TRANSFER).length;
+  const parts = (a) => [a.expense && `Dépenses ${money(a.expense)}`, a.income && `Entrées ${money(a.income)}`, a.transferIn && `Reçu ${money(a.transferIn)}`, a.transferOut && `Envoyé ${money(a.transferOut)}`].filter(Boolean).join(' · ');
+  return `<section class="totals panel" aria-label="Totaux de la sélection">
+    <div class="tot-grid"><div><span>Dépenses</span><b class="num">${esc(formatNumber(s.expense))}</b></div><div><span>Entrées</span><b class="num pos">${esc(formatNumber(s.income))}</b></div><div><span>Solde</span><b class="num ${s.net < 0 ? 'neg' : s.net > 0 ? 'pos' : ''}">${s.net > 0 ? '+' : ''}${esc(formatNumber(s.net))}</b></div></div>
+    <p class="small muted tot-unit">Montants en FCFA.${nT ? ` ${nT} transfert${nT > 1 ? 's' : ''} (${esc(money(s.transfers))}) : ni entrée ni dépense.` : ''}</p>
+    <details class="tot-acc" ${filtering ? 'open' : ''}><summary>Total par compte (${s.accounts.length})</summary>
+      ${s.accounts.map((a) => `<div class="row"><span class="acc-line">${accBubble(a.id)}<span class="tot-name"><span>${esc(accountLabel(a.id))}</span><small>${esc(parts(a))}</small></span></span><span class="amt num ${a.net < 0 ? 'neg' : a.net > 0 ? 'pos' : ''}">${a.net > 0 ? '+' : ''}${esc(money(a.net))}</span></div>`).join('')}
+    </details></section>`;
+}
+
+function renderOpsList() {
+  const f = state.filters;
+  const { base, list } = opsFiltered();
+  const filtering = !!(f.q.trim() || f.type || f.account || f.category);
+  $('#ops-totals').innerHTML = totalsHtml(list, filtering || f.scope === 'all');
+  const where = f.scope === 'all' ? 'sur toute la période' : `en ${monthName(state.month)}`;
+  $('#ops-count').textContent = `${list.length} opération${list.length > 1 ? 's' : ''} ${where}. Touche une ligne pour la modifier.`;
   const el = $('#ops-list');
   if (!list.length) {
-    el.innerHTML = `<p class="empty">${base.length ? 'Aucune opération ne correspond à ces filtres.' : `Rien de noté en ${esc(monthName(state.month, { month: 'long' }))}.`}</p>`;
+    el.innerHTML = `<p class="empty">${base.length ? 'Aucune opération ne correspond à ces filtres.' : `Rien de noté ${where}.`}</p>`;
     return;
   }
+  const shown = list.slice(0, state.opsLimit);
   const days = {};
-  list.forEach((t) => { (days[t.date] ??= []).push(t); });
-  el.innerHTML = Object.entries(days).map(([d, items]) => `<h2 class="day-head">${esc(dayName(d))}</h2><div class="panel ops-panel">${items.map(txRow).join('')}</div>`).join('');
+  shown.forEach((t) => { (days[t.date] ??= []).push(t); });
+  const name = f.scope === 'all' ? dayNameY : dayName;
+  el.innerHTML = Object.entries(days).map(([d, items]) => `<h2 class="day-head">${esc(name(d))}</h2><div class="panel ops-panel">${items.map(txRow).join('')}</div>`).join('')
+    + (list.length > shown.length ? `<div class="section"><button type="button" class="btn block" id="ops-more">Afficher les ${Math.min(200, list.length - shown.length)} suivantes (${list.length - shown.length} restantes)</button></div>` : '');
   bindTxRows(el);
+  const more = $('#ops-more', el);
+  if (more) more.onclick = () => { state.opsLimit += 200; renderOpsList(); };
+}
+
+function viewCalendar(root) {
+  const weeks = calendarMonth(state.txs, state.reminders, state.month);
+  if (!(state.calDay && state.calDay.startsWith(state.month))) state.calDay = isCurrent() ? today() : null;
+  const label = (c) => {
+    const bits = [shortDay(c.date)];
+    if (c.expense) bits.push(`dépenses ${money(c.expense)}`);
+    if (c.income) bits.push(`entrées ${money(c.income)}`);
+    if (c.reminders) bits.push(`${c.reminders} rappel${c.reminders > 1 ? 's' : ''}`);
+    if (bits.length === 1) bits.push('rien');
+    return bits.join(', ');
+  };
+  root.innerHTML = `
+    <div class="cal" role="group" aria-label="Calendrier de ${esc(monthName(state.month))}">
+      ${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((d) => `<div class="cal-h" aria-hidden="true">${d}</div>`).join('')}
+      ${weeks.flat().map((c) => (c ? `<button type="button" class="cal-d ${c.date === today() ? 'today' : ''}" data-cday="${c.date}" aria-pressed="${c.date === state.calDay}" aria-label="${esc(label(c))}">
+        <span class="cal-n">${c.day}</span>${c.expense && !state.hide ? `<span class="cal-a">${compact(c.expense)}</span>` : ''}
+        <span class="cal-marks">${c.expense ? '<i class="mk out"></i>' : ''}${c.income ? '<i class="mk in"></i>' : ''}${c.reminders ? '<i class="mk bell"></i>' : ''}</span></button>` : '<span class="cal-d empty"></span>')).join('')}
+    </div>
+    <p class="cal-legend small muted"><span><i class="mk out"></i> Dépense</span><span><i class="mk in"></i> Entrée</span><span><i class="mk bell"></i> Rappel</span></p>
+    <div id="cal-day"></div>`;
+  $$('[data-cday]', root).forEach((b) => {
+    b.onclick = () => {
+      state.calDay = b.dataset.cday;
+      $$('[data-cday]', root).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      renderCalDay();
+    };
+  });
+  renderCalDay();
+}
+function renderCalDay() {
+  const el = $('#cal-day');
+  const d = state.calDay;
+  if (!d) { el.innerHTML = '<p class="empty">Touche un jour pour voir ses opérations et ses rappels.</p>'; return; }
+  const list = sortTx(state.txs.filter((t) => t.date === d));
+  const rems = state.reminders.filter((r) => reminderDates(r, d, d).length);
+  const s = summarizeTx(list);
+  el.innerHTML = `<section class="section"><h2>${esc(dayName(d))}</h2>
+    ${list.length ? `<p class="small muted">Dépenses ${esc(money(s.expense))}${s.income ? ` · Entrées ${esc(money(s.income))}` : ''}</p><div class="panel">${list.map(txRow).join('')}</div>` : '<p class="small muted">Aucune opération ce jour-là.</p>'}
+    ${rems.length ? `<h2 class="day-head">Rappels</h2><div class="panel">${rems.map((r) => reminderRow({ ...r, date: d })).join('')}</div>` : ''}
+    <div class="stack">${d <= today() ? `<button type="button" class="btn" id="cal-add">${icon('plus')}Noter une opération ce jour</button>` : ''}${d >= today() ? `<button type="button" class="btn" id="cal-rem">${icon('bell')}Ajouter un rappel ce jour</button>` : ''}</div></section>`;
+  bindTxRows(el);
+  bindRem(el);
+  $('#cal-add', el)?.addEventListener('click', () => openTxForm(null, TYPES.EXPENSE, { date: d }));
+  $('#cal-rem', el)?.addEventListener('click', () => openReminderForm(null, d));
 }
 
 /* ---------- Budgets ---------- */
@@ -515,8 +643,10 @@ function viewAnalysis(root) {
       ${flows.length ? `<p class="small muted">Transferts compris.</p><div class="panel">${flows.map((f) => `<div class="hbar"><div class="hbar-top"><b>${esc(accountLabel(f.id))}</b><span class="num ${f.in - f.out < 0 ? 'neg' : ''}">Net ${esc(formatNumber(f.in - f.out))}</span></div>
         <div class="flow-line"><span>Entré</span><div class="track" aria-hidden="true"><span class="fill in" data-w="${f.in / flowMax * 100}"></span></div><span class="num">${esc(formatNumber(f.in))}</span></div>
         <div class="flow-line"><span>Sorti</span><div class="track" aria-hidden="true"><span class="fill out" data-w="${f.out / flowMax * 100}"></span></div><span class="num">${esc(formatNumber(f.out))}</span></div></div>`).join('')}</div>`
-    : `<p class="empty">Aucun mouvement en ${esc(name)}.</p>`}</section>`;
+    : `<p class="empty">Aucun mouvement en ${esc(name)}.</p>`}</section>
+    <section class="section"><button type="button" class="btn block" data-act="report">${icon('file')}Rapport PDF ou Excel</button></section>`;
   applyWidths(root);
+  bindActs(root);
   $$('[data-day]', root).forEach((b) => {
     b.onclick = () => {
       const was = b.getAttribute('aria-pressed') === 'true';
@@ -525,6 +655,281 @@ function viewAnalysis(root) {
       b.setAttribute('aria-pressed', 'true');
       $('#week-read', root).textContent = `${shortDay(b.dataset.day)} : ${money(+b.dataset.amt)}`;
     };
+  });
+}
+
+/* ---------- Calculatrice ---------- */
+const CALC_KEYS = [['C', '⌫', '%', '÷'], ['7', '8', '9', '×'], ['4', '5', '6', '−'], ['1', '2', '3', '+'], ['0', '000', ',', '=']];
+const CALC_LABEL = { C: 'Tout effacer', '⌫': 'Effacer le dernier caractère', '÷': 'Divisé par', '×': 'Fois', '−': 'Moins', '+': 'Plus', '%': 'Pourcentage', '=': 'Égal', ',': 'Virgule', '000': 'Trois zéros' };
+const CALC_OPS = '+−×÷';
+const calcFmt = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 6 });
+function mountCalc(box, { initial = '', onUse, useLabel = 'Utiliser ce montant' } = {}) {
+  let expr = initial ? String(parseAmount(initial) ?? '') : '';
+  box.innerHTML = `<div class="calc"><div class="calc-screen"><div class="calc-expr" id="c-expr" aria-hidden="true"></div><div class="calc-res" id="c-res" role="status" aria-live="polite"></div></div>
+    <div class="calc-keys">${CALC_KEYS.flat().map((k) => `<button type="button" class="ck ${CALC_OPS.includes(k) ? 'op' : k === '=' ? 'eq' : k === 'C' || k === '⌫' ? 'fn' : ''}" data-k="${k}" aria-label="${CALC_LABEL[k] ?? k}">${k === '⌫' ? icon('backspace') : k}</button>`).join('')}</div>
+    ${onUse ? `<button type="button" class="btn primary block" id="c-use">${esc(useLabel)}</button>` : ''}</div>`;
+  const refresh = () => {
+    $('#c-expr', box).textContent = expr.replace(/\./g, ',') || '0';
+    const r = expr ? evaluate(expr) : { ok: false };
+    $('#c-res', box).textContent = r.ok ? `= ${calcFmt.format(r.value)}` : '';
+    const use = $('#c-use', box);
+    if (use) use.disabled = !(r.ok && toAmount(r.value));
+  };
+  const press = (k) => {
+    if (k === 'C') expr = '';
+    else if (k === '⌫') expr = expr.slice(0, -1);
+    else if (k === '=') { const r = evaluate(expr); if (r.ok) expr = String(Math.round(r.value * 1e6) / 1e6); }
+    else if (CALC_OPS.includes(k)) {
+      if (!expr) { if (k === '−') expr = '−'; } else if (CALC_OPS.includes(expr.slice(-1))) expr = expr.slice(0, -1) + k; else expr += k;
+    } else if (k === '%') { if (/\d$/.test(expr)) expr += '%'; }
+    else if (k === ',') { const last = expr.split(/[+−×÷%]/).pop(); if (!last.includes('.')) expr += last === '' ? '0.' : '.'; }
+    else expr += k;
+    if (expr.length > 60) expr = expr.slice(0, 60);
+    refresh();
+  };
+  box.onclick = (e) => { const b = e.target.closest('[data-k]'); if (b) press(b.dataset.k); };
+  const use = $('#c-use', box);
+  if (use) use.onclick = () => { const r = evaluate(expr); const n = r.ok ? toAmount(r.value) : null; if (n) onUse(n); };
+  refresh();
+}
+function openCalculator() {
+  openSheet('Calculatrice', '<div id="calc-box"></div>', '', (d) => mountCalc($('#calc-box', d), {
+    useLabel: 'Noter une dépense avec ce montant', onUse: (n) => openTxForm(null, TYPES.EXPENSE, { amount: n }),
+  }));
+}
+
+/* ---------- Rappels de dépenses ---------- */
+const REPEAT_LABEL = { none: 'Une seule fois', weekly: 'Chaque semaine', monthly: 'Chaque mois' };
+function reminderWhen(r) {
+  const st = reminderStatus(r, today());
+  if (st.kind === 'overdue') return `En retard de ${-st.days} jour${-st.days > 1 ? 's' : ''}`;
+  if (st.kind === 'today') return "Aujourd'hui";
+  if (st.days === 1) return 'Demain';
+  return st.days <= 7 ? `Dans ${st.days} jours` : shortDay(r.date);
+}
+function reminderRow(r) {
+  const st = reminderStatus(r, today());
+  const ic = r.category ? catBubble(r.category) : `<span class="cat-ic c-star">${icon('bell')}</span>`;
+  return `<button type="button" class="row tx rem ${st.kind}" data-rem="${esc(r.id)}">${ic}<span class="tx-main"><span class="tx-title">${esc(r.label)}</span><span class="tx-sub ${st.kind === 'overdue' ? 'neg' : ''}">${esc(reminderWhen(r))}${r.repeat !== 'none' ? ` · ${esc(REPEAT_LABEL[r.repeat].toLowerCase())}` : ''}</span></span><span class="amt num">${r.amount ? esc(money(r.amount)) : ''}</span></button>`;
+}
+const bindRem = (root) => $$('[data-rem]', root).forEach((b) => { b.onclick = () => openReminder(b.dataset.rem); });
+async function saveReminders(list) { await db.setMeta('reminders', list); await load(); render(); }
+async function deliverIcs(list, filename) {
+  await deliver(new Blob([remindersToIcs(list)], { type: 'text/calendar;charset=utf-8' }), filename, 'Rappels Budget FCFA');
+  toast("Ouvre le fichier avec l'application Agenda du téléphone pour être alerté, même application fermée.");
+}
+function openReminders() {
+  const list = [...state.reminders].sort((a, b) => a.date.localeCompare(b.date));
+  openSheet('Rappels de dépenses', list.length
+    ? `<div class="panel">${list.map(reminderRow).join('')}</div><p class="small muted">Ces rappels s'affichent dans l'application. Pour être alerté téléphone verrouillé, ajoute-les à l'agenda du téléphone.</p>`
+    : '<p class="empty">Aucun rappel pour le moment.</p>',
+  `${list.length ? '<button type="button" class="btn" id="rem-ics">Tout ajouter à l\'agenda</button>' : ''}<button type="button" class="btn primary" id="rem-new">Nouveau rappel</button>`, (d) => {
+    bindRem(d);
+    $('#rem-new', d).onclick = () => openReminderForm(null);
+    const ics = $('#rem-ics', d);
+    if (ics) ics.onclick = () => deliverIcs(list, 'rappels-budget-fcfa.ics');
+  });
+}
+function openReminder(id) {
+  const r = state.reminders.find((x) => x.id === id);
+  if (!r) return;
+  const st = reminderStatus(r, today());
+  openSheet(r.label, `<div class="panel">
+      <div class="row"><span>Échéance</span><b>${esc(dayName(r.date))}</b></div>
+      <div class="row"><span>Montant prévu</span><b class="num">${r.amount ? esc(money(r.amount)) : 'Non précisé'}</b></div>
+      <div class="row"><span>Répétition</span><b>${esc(REPEAT_LABEL[r.repeat])}</b></div>
+      ${r.category ? `<div class="row"><span>Catégorie</span><b>${esc(categoryLabel(r.category))}</b></div>` : ''}
+      ${r.account ? `<div class="row"><span>Compte</span><b>${esc(accountLabel(r.account))}</b></div>` : ''}</div>
+    ${st.kind === 'overdue' ? `<p class="small neg">${esc(reminderWhen(r))}.</p>` : ''}
+    <div class="stack">
+      <button type="button" class="btn primary" id="rem-pay">${icon('check')}J'ai payé : noter la dépense</button>
+      <div class="chips-row"><button type="button" class="btn compact" data-snooze="1">Reporter à demain</button><button type="button" class="btn compact" data-snooze="7">Dans 7 jours</button></div>
+      <button type="button" class="btn" id="rem-edit">${icon('pencil')}Modifier</button>
+      <button type="button" class="btn" id="rem-ics">${icon('calendar')}Ajouter à l'agenda du téléphone</button>
+      <button type="button" class="btn danger" id="rem-del">Supprimer ce rappel</button></div>`, '', (d) => {
+    $('#rem-pay', d).onclick = () => openTxForm(null, TYPES.EXPENSE, { amount: r.amount || undefined, account: r.account, category: r.category || undefined, note: r.label, reminderId: r.id });
+    $('#rem-edit', d).onclick = () => openReminderForm(r);
+    $('#rem-ics', d).onclick = () => deliverIcs([r], `rappel-${r.label.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'depense'}.ics`);
+    $$('[data-snooze]', d).forEach((b) => {
+      b.onclick = async () => {
+        const next = addDays(today(), +b.dataset.snooze);
+        await saveReminders(state.reminders.map((x) => (x.id === r.id ? { ...x, date: next } : x)));
+        closeSheet();
+        toast(`Rappel reporté au ${shortDay(next)}.`);
+      };
+    });
+    $('#rem-del', d).onclick = async () => {
+      const prev = state.reminders;
+      await saveReminders(prev.filter((x) => x.id !== r.id));
+      closeSheet();
+      toast('Rappel supprimé.', { label: 'Annuler', run: async () => { await saveReminders(prev); toast('Rappel restauré.'); } });
+    };
+  });
+}
+function openReminderForm(r, presetDate) {
+  const cur = r ?? { label: '', amount: 0, date: presetDate || addDays(today(), 1), repeat: 'none', account: '', category: '' };
+  const cats = !cur.category || EXPENSE_CATEGORIES.some((c) => c.value === cur.category) ? EXPENSE_CATEGORIES : [...EXPENSE_CATEGORIES, { value: cur.category, label: categoryLabel(cur.category) }];
+  const accs = ACCOUNTS.filter((a) => !a.archived || a.id === cur.account);
+  const opt = (v, l, sel) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(l)}</option>`;
+  openSheet(r ? 'Modifier le rappel' : 'Nouveau rappel', `
+    <label class="field"><span>Quoi payer ?</span><input type="text" name="label" maxlength="60" autocomplete="off" placeholder="Loyer, SODECI, cotisation…" value="${esc(cur.label)}"><p class="err" data-err="label"></p></label>
+    <label class="field"><span>Montant prévu (facultatif)</span><div class="amount-wrap"><input class="amount-input" name="amount" inputmode="numeric" autocomplete="off" value="${cur.amount ? esc(rawNumber(cur.amount)) : ''}"><span class="unit">FCFA</span></div></label>
+    <label class="field"><span>Date</span><input type="date" name="date" value="${esc(cur.date)}"><p class="err" data-err="date"></p></label>
+    <fieldset><legend class="legend">Répétition</legend><div class="seg">${REPEATS.map((k) => `<label><input type="radio" name="repeat" value="${k}" ${k === cur.repeat ? 'checked' : ''}><span>${k === 'none' ? 'Une fois' : k === 'weekly' ? 'Semaine' : 'Mois'}</span></label>`).join('')}</div></fieldset>
+    <label class="field"><span>Catégorie (facultatif)</span><select name="category">${opt('', 'Aucune', cur.category)}${cats.map((c) => opt(c.value, c.label, cur.category)).join('')}</select></label>
+    <label class="field"><span>Compte habituel (facultatif)</span><select name="account">${opt('', 'À choisir au paiement', cur.account)}${accs.map((a) => opt(a.id, a.label, cur.account)).join('')}</select></label>`,
+  '<button type="submit" class="btn primary">Enregistrer le rappel</button>', (d) => {
+    const form = $('form', d);
+    bindAmount(form.elements.amount);
+    form.elements.label.focus();
+    form.addEventListener('submit', async () => {
+      const f = form.elements;
+      $$('[data-err]', d).forEach((e) => { e.textContent = ''; });
+      if (!f.label.value.trim()) { $('[data-err=label]', d).textContent = 'Écris ce qu\'il faut payer.'; return; }
+      if (!isValidDate(f.date.value) || (!r && f.date.value < today())) { $('[data-err=date]', d).textContent = 'Choisis une date à partir d\'aujourd\'hui.'; return; }
+      const rem = normalizeReminder({ id: r?.id, label: f.label.value, amount: parseAmount(f.amount.value) || 0, date: f.date.value, repeat: f.repeat.value, category: f.category.value, account: f.account.value });
+      if (!rem) { $('[data-err=label]', d).textContent = 'Rappel invalide.'; return; }
+      await saveReminders(r ? state.reminders.map((x) => (x.id === r.id ? rem : x)) : [...state.reminders, rem]);
+      closeSheet();
+      toast(r ? 'Rappel modifié.' : `Rappel enregistré pour le ${shortDay(rem.date)}.`);
+    });
+  });
+}
+
+/* ---------- Comptes modifiables ---------- */
+const KIND_LABEL = Object.fromEntries(ACCOUNT_KINDS.map((k) => [k.kind, k.label]));
+function openAccounts() {
+  const balances = balancesAt(state.txs, state.opening, today());
+  const grp = (g) => {
+    const list = ACCOUNTS.filter((a) => a.group === g);
+    return list.length ? `<fieldset><legend class="legend">${GROUPS[g]}</legend><div class="panel">${list.map((a) => `<button type="button" class="row tx" data-acc="${esc(a.id)}">${accBubble(a.id)}<span class="tx-main"><span class="tx-title">${esc(a.label)}</span><span class="tx-sub">${a.archived ? 'Archivé' : esc(KIND_LABEL[a.kind])}</span></span><span class="amt num">${esc(money(balances[a.id]))}</span></button>`).join('')}</div></fieldset>` : '';
+  };
+  openSheet('Mes comptes', `<p class="small muted">Touche un compte pour le renommer, l'archiver ou le supprimer.</p>${grp('dispo')}${grp('place')}${grp('projet')}`,
+    '<button type="button" class="btn primary" id="acc-add">Ajouter un compte</button>', (d) => {
+      $$('[data-acc]', d).forEach((b) => { b.onclick = () => openAccountEdit(b.dataset.acc); });
+      $('#acc-add', d).onclick = () => openAccountEdit(null);
+    });
+}
+function openAccountEdit(id) {
+  const cur = id ? ACCOUNTS.find((x) => x.id === id) : { label: '', kind: 'cash', group: 'dispo' };
+  const used = id ? accountUsage(state.txs, id) : 0;
+  const bal = id ? balancesAt(state.txs, state.opening, today())[id] : 0;
+  const deletable = !!id && used === 0 && bal === 0 && !state.opening[id];
+  const lastDispo = !!id && cur.group === 'dispo' && !cur.archived && !ACCOUNTS.some((a) => a.id !== id && a.group === 'dispo' && !a.archived);
+  const note = !id ? '' : used ? `${used} opération${used > 1 ? 's' : ''} utilisent ce compte : il ne peut pas être supprimé, seulement archivé. Son solde reste compté dans ton patrimoine.`
+    : bal !== 0 ? "Son solde n'est pas à 0 : ajuste-le d'abord pour pouvoir le supprimer." : '';
+  openSheet(id ? 'Modifier le compte' : 'Nouveau compte', `
+    <label class="field"><span>Nom du compte</span><input type="text" name="label" maxlength="30" autocomplete="off" placeholder="Ex. : Compte Ecobank, Épargne Awa" value="${esc(cur.label)}"><p class="err" data-err="label"></p></label>
+    <fieldset><legend class="legend">Type</legend><div class="chips">${ACCOUNT_KINDS.map((k) => `<label><input type="radio" name="kind" value="${k.kind}" ${k.kind === cur.kind ? 'checked' : ''}><span>${icon(k.icon)}${esc(k.label)}</span></label>`).join('')}</div>
+      <p class="small muted">Espèces, mobile money et banque forment le Disponible. Placement : l'argent placé. Projet : l'argent réservé à un projet.${used ? " Changer le type change aussi le groupe dans l'historique." : ''}</p></fieldset>
+    ${note ? `<p class="small">${esc(note)}</p>` : ''}${cur.archived ? '<p class="small muted">Compte archivé : il n\'apparaît plus dans les listes de saisie.</p>' : ''}`,
+  `${deletable ? '<button type="button" class="btn danger" id="acc-del">Supprimer</button>' : ''}${id && !lastDispo ? `<button type="button" class="btn" id="acc-arch">${cur.archived ? 'Réactiver' : 'Archiver'}</button>` : ''}<button type="submit" class="btn primary">Enregistrer</button>`, (d) => {
+    const form = $('form', d);
+    const all = () => ACCOUNTS.map((a) => ({ ...a }));
+    const persist = async (next) => { await db.setMeta('accounts', next); await load(); render(); openAccounts(); };
+    form.elements.label.focus();
+    form.addEventListener('submit', async () => {
+      const label = form.elements.label.value.trim();
+      const k = ACCOUNT_KINDS.find((x) => x.kind === form.elements.kind.value) ?? ACCOUNT_KINDS[0];
+      const err = $('[data-err=label]', d);
+      if (!label) { err.textContent = 'Donne un nom au compte.'; return; }
+      if (ACCOUNTS.some((a) => a.id !== id && a.label.toLocaleLowerCase('fr') === label.toLocaleLowerCase('fr'))) { err.textContent = 'Un compte porte déjà ce nom.'; return; }
+      await persist(id ? all().map((a) => (a.id === id ? { ...a, label, kind: k.kind, group: k.group } : a)) : [...all(), { id: newAccountId(), label, kind: k.kind, group: k.group }]);
+    });
+    $('#acc-arch', d)?.addEventListener('click', () => persist(all().map((a) => {
+      if (a.id !== id) return a;
+      const { archived, ...rest } = a;
+      return archived ? rest : { ...a, archived: true };
+    })));
+    $('#acc-del', d)?.addEventListener('click', () => persist(all().filter((a) => a.id !== id)));
+  });
+}
+
+/* ---------- Catégories modifiables ---------- */
+function openCategories() {
+  const cfg = categoriesConfig();
+  const block = (type, title) => `<fieldset><legend class="legend">${title}</legend><div class="panel">${cfg[type].map((c) => `<button type="button" class="row tx" data-cat="${esc(c.value)}">${catBubble(c.value, type === 'income' ? TYPES.INCOME : TYPES.EXPENSE)}<span class="tx-main"><span class="tx-title">${esc(c.label)}</span><span class="tx-sub">${c.archived ? 'Masquée de la saisie' : esc(c.hint)}</span></span></button>`).join('')}</div><div class="stack"><button type="button" class="btn compact" data-newcat="${type}">${icon('plus')}Ajouter une catégorie</button></div></fieldset>`;
+  openSheet('Mes catégories', `<p class="small muted">Renomme, change le pictogramme, masque ou ajoute des catégories. Tes anciennes opérations gardent leur catégorie.</p>${block('expense', 'Dépenses')}${block('income', 'Entrées')}`, '', (d) => {
+    $$('[data-cat]', d).forEach((b) => { b.onclick = () => openCategoryEdit(b.dataset.cat); });
+    $$('[data-newcat]', d).forEach((b) => { b.onclick = () => openCategoryEdit(null, b.dataset.newcat); });
+  });
+}
+function openCategoryEdit(value, newType = 'expense') {
+  const cfg = categoriesConfig();
+  const type = value ? (cfg.expense.some((c) => c.value === value) ? 'expense' : 'income') : newType;
+  const cur = value ? cfg[type].find((c) => c.value === value) : { label: '', hint: '', icon: type === 'income' ? 'c-income' : 'c-star' };
+  const used = value ? categoryUsage(state.txs, state.budgets, value) : 0;
+  const deletable = !!value && !isBuiltinCategory(value) && used === 0;
+  const lastActive = !!value && !cur.archived && !cfg[type].some((c) => c.value !== value && !c.archived);
+  const icons = type === 'income' ? ['c-income', ...CATEGORY_ICON_CHOICES] : CATEGORY_ICON_CHOICES;
+  const note = !value ? '' : isBuiltinCategory(value) ? "Catégorie d'origine : tu peux la renommer ou la masquer, pas la supprimer."
+    : used ? `${used} opération(s) ou plafond utilisent cette catégorie : elle ne peut pas être supprimée, seulement masquée.` : '';
+  openSheet(value ? 'Modifier la catégorie' : `Nouvelle catégorie (${type === 'income' ? 'entrée' : 'dépense'})`, `
+    <label class="field"><span>Nom</span><input type="text" name="label" maxlength="30" autocomplete="off" placeholder="Ex. : Coiffure, Cotisation" value="${esc(cur.label)}"><p class="err" data-err="label"></p></label>
+    <label class="field"><span>Exemples affichés dessous (facultatif)</span><input type="text" name="hint" maxlength="40" autocomplete="off" placeholder="Ex. : Salon, soins" value="${esc(cur.hint)}"></label>
+    <fieldset><legend class="legend">Pictogramme</legend><div class="icon-grid">${icons.map((ic, i) => `<label class="ig"><input type="radio" name="icon" value="${ic}" ${ic === cur.icon ? 'checked' : ''}><span class="cat-ic ${ic}" role="img" aria-label="Pictogramme ${i + 1}">${icon(ic)}</span></label>`).join('')}</div></fieldset>
+    ${note ? `<p class="small">${esc(note)}</p>` : ''}${cur.archived ? '<p class="small muted">Masquée : elle n\'apparaît plus dans la saisie, mais ton historique la garde.</p>' : ''}`,
+  `${deletable ? '<button type="button" class="btn danger" id="cat-del">Supprimer</button>' : ''}${value && !lastActive ? `<button type="button" class="btn" id="cat-hide">${cur.archived ? 'Réafficher' : 'Masquer'}</button>` : ''}<button type="submit" class="btn primary">Enregistrer</button>`, (d) => {
+    const form = $('form', d);
+    const persist = async (next) => { await db.setMeta('categories', next); await load(); render(); openCategories(); };
+    form.elements.label.focus();
+    form.addEventListener('submit', async () => {
+      const label = form.elements.label.value.trim();
+      const err = $('[data-err=label]', d);
+      if (!label) { err.textContent = 'Donne un nom à la catégorie.'; return; }
+      if (cfg[type].some((c) => c.value !== value && c.label.toLocaleLowerCase('fr') === label.toLocaleLowerCase('fr'))) { err.textContent = 'Une catégorie porte déjà ce nom.'; return; }
+      const item = { label, hint: form.elements.hint.value.trim(), icon: form.elements.icon.value || cur.icon };
+      if (value) cfg[type] = cfg[type].map((c) => (c.value === value ? { ...c, ...item } : c));
+      else cfg[type].push({ value: newCategoryId(), ...item });
+      await persist(cfg);
+    });
+    $('#cat-hide', d)?.addEventListener('click', () => {
+      cfg[type] = cfg[type].map((c) => {
+        if (c.value !== value) return c;
+        const { archived, ...rest } = c;
+        return archived ? rest : { ...c, archived: true };
+      });
+      persist(cfg);
+    });
+    $('#cat-del', d)?.addEventListener('click', () => { cfg[type] = cfg[type].filter((c) => c.value !== value); persist(cfg); });
+  });
+}
+
+/* ---------- Rapport PDF et Excel ---------- */
+function openReport() {
+  const kinds = [['month', monthName(state.month)], ['prev', 'Mois précédent'], ['3m', '3 derniers mois'], ['year', `Année ${state.month.slice(0, 4)}`], ['all', 'Tout'], ['custom', 'Dates précises']];
+  const fr = (s) => `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`;
+  openSheet('Rapport', `
+    <fieldset><legend class="legend">Période</legend><div class="chips">${kinds.map(([v, l], i) => `<label><input type="radio" name="period" value="${v}" ${i === 0 ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div></fieldset>
+    <div class="date-pair" id="r-custom" hidden><label class="field"><span>Du</span><input type="date" name="from" max="${today()}" value="${state.month}-01"></label><label class="field"><span>Au</span><input type="date" name="to" max="${today()}" value="${today()}"></label></div>
+    <p class="small" id="r-info" role="status"></p><p class="err" data-err="report"></p>
+    <p class="small muted">Le rapport contient le bilan, les soldes des comptes, les dépenses par catégorie et toutes les opérations de la période.</p>`,
+  '<button type="button" class="btn" id="r-xlsx">Excel</button><button type="button" class="btn primary" id="r-pdf">PDF</button>', (d) => {
+    const form = $('form', d);
+    const range = () => (form.elements.period.value === 'custom' ? { from: form.elements.from.value, to: form.elements.to.value } : reportPeriod(form.elements.period.value, today(), state.txs, state.month));
+    const valid = ({ from, to }) => isValidDate(from) && isValidDate(to) && from <= to;
+    const info = () => {
+      $('#r-custom', d).hidden = form.elements.period.value !== 'custom';
+      const r = range();
+      $('#r-info', d).textContent = valid(r) ? `${state.txs.filter((t) => t.date >= r.from && t.date <= r.to).length} opération(s) du ${fr(r.from)} au ${fr(r.to)}.` : '';
+      $('[data-err=report]', d).textContent = '';
+    };
+    form.addEventListener('change', info);
+    info();
+    const make = async (fmt) => {
+      const r = range();
+      const err = $('[data-err=report]', d);
+      if (!valid(r)) { err.textContent = 'Choisis une période valide.'; return; }
+      const rep = buildReport(state.txs, state.opening, r.from, r.to);
+      if (!rep.count) { err.textContent = 'Aucune opération sur cette période.'; return; }
+      try {
+        const name = `budget-rapport-${r.from}_${r.to}`;
+        if (fmt === 'pdf') await deliver(new Blob([toPdf(rep)], { type: 'application/pdf' }), `${name}.pdf`, 'Rapport Budget FCFA');
+        else await deliver(new Blob([toXlsx(rep)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${name}.xlsx`, 'Rapport Budget FCFA');
+      } catch (e) { err.textContent = `Impossible de créer le fichier (${e?.name || 'erreur'}).`; }
+    };
+    $('#r-pdf', d).onclick = () => make('pdf');
+    $('#r-xlsx', d).onclick = () => make('xlsx');
   });
 }
 
@@ -542,14 +947,18 @@ async function viewSettings(root) {
       <p class="setting-text">${esc(lastTxt)} Tes données ne quittent le téléphone que si tu les envoies toi-même. Le fichier n'est pas chiffré : garde-le en lieu sûr.</p>
       <div class="stack">
         <button type="button" class="btn primary" id="s-json">Sauvegarder mes données</button>
+        <button type="button" class="btn" data-act="report">${icon('file')}Rapport PDF ou Excel</button>
         <button type="button" class="btn" id="s-csv">Exporter pour Excel (CSV)</button>
         <label class="btn" for="s-import">Restaurer un fichier</label><input class="vh" type="file" id="s-import" accept=".json,application/json">
       </div>
       ${state.quarantine.length ? `<p class="setting-text small">${state.quarantine.length} ancienne(s) opération(s) illisible(s) mise(s) de côté. Elles restent dans la sauvegarde.</p>` : ''}
     </div></section>
-    <section class="section"><h2>Soldes et budgets</h2><div class="panel"><div class="stack">
+    <section class="section"><h2>Comptes, catégories et budgets</h2><div class="panel"><div class="stack">
+      <button type="button" class="btn" id="s-accounts">${icon('a-bank')}Gérer mes comptes</button>
+      <button type="button" class="btn" id="s-cats">${icon('c-misc')}Gérer les catégories</button>
       <button type="button" class="btn" data-act="adjust">Ajuster mes soldes</button>
-      <button type="button" class="btn" id="s-budgets">Modifier les plafonds</button></div></div></section>
+      <button type="button" class="btn" id="s-budgets">Modifier les plafonds</button>
+      <button type="button" class="btn" data-act="reminders">${icon('bell')}Mes rappels de dépenses</button></div></div></section>
     <section class="section"><h2>Confidentialité</h2><div class="panel">
       <p class="setting-text">Le bouton œil en haut de l'écran masque tous les montants. Utile en public ou quand quelqu'un regarde ton écran.</p>
       <label class="check"><input type="checkbox" id="s-hide-start" ${state.hideOnStart ? 'checked' : ''}><span>Masquer les montants à chaque ouverture</span></label>
@@ -568,12 +977,14 @@ async function viewSettings(root) {
       <div class="stack">${installEvent && !standalone ? '<button type="button" class="btn primary" id="s-install">Installer l\'application</button>' : ''}${persisted ? '' : '<button type="button" class="btn" id="s-persist">Protéger le stockage</button>'}</div>
     </div></section>
     <section class="section"><h2>Effacement</h2><div class="panel"><div class="stack"><button type="button" class="btn danger" id="s-erase">Effacer toutes mes données</button></div></div></section>
-    <p class="section small muted">Budget FCFA, version 3.2</p>`;
+    <p class="section small muted">Budget FCFA, version 4.0</p>`;
   bindActs(root);
   $('#s-json', root).onclick = exportJson;
   $('#s-csv', root).onclick = exportCsv;
   $('#s-import', root).onchange = importFile;
   $('#s-budgets', root).onclick = openBudgetEdit;
+  $('#s-accounts', root).onclick = openAccounts;
+  $('#s-cats', root).onclick = openCategories;
   $('#s-hide-start', root).onchange = async (e) => { state.hideOnStart = e.target.checked; await db.setMeta('hideOnStart', e.target.checked); };
   $('#s-erase', root).onclick = () => openErase(false);
   $('#s-theme', root).onchange = async (e) => { await db.setMeta('theme', e.target.value); applyTheme(e.target.value); };
@@ -611,7 +1022,7 @@ async function deliver(blob, filename, title) {
   return true;
 }
 async function exportJson() {
-  const payload = { app: 'budget-fcfa', version: 2, exportedAt: new Date().toISOString(), transactions: state.txs, opening: state.opening, budgets: state.budgets, quarantine: state.quarantine };
+  const payload = { app: 'budget-fcfa', version: 3, exportedAt: new Date().toISOString(), transactions: state.txs, opening: state.opening, budgets: state.budgets, quarantine: state.quarantine, accounts: ACCOUNTS.map((a) => ({ ...a })), categories: categoriesConfig(), reminders: state.reminders };
   const ok = await deliver(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `budget-sauvegarde-${today()}.json`, 'Sauvegarde Budget FCFA');
   if (!ok) return;
   await db.setMeta('lastBackup', Date.now());
@@ -630,7 +1041,7 @@ async function importFile(e) {
   let r;
   try {
     if (file.size > 20e6) throw new Error('size');
-    r = parseBackup(await file.text(), state.txs);
+    r = parseBackup(await file.text(), state.txs, state.reminders);
   } catch {
     toast("Ce fichier n'est pas une sauvegarde Budget FCFA valide. Rien n'a été modifié.");
     return;
@@ -638,13 +1049,17 @@ async function importFile(e) {
   const replaces = r.opening || r.budgets;
   openSheet('Restaurer ce fichier ?', `<p><b>${r.add.length}</b> opération(s) à ajouter.</p>
     <p>${r.duplicates} déjà présente(s), ignorée(s). ${r.rejected} illisible(s), ignorée(s).</p>
-    ${replaces ? '<p>Les soldes et plafonds du fichier remplaceront ceux du téléphone.</p>' : ''}`,
+    ${replaces ? '<p>Les soldes et plafonds du fichier remplaceront ceux du téléphone.</p>' : ''}
+    ${r.accounts ? `<p>Les noms et types de comptes du fichier remplaceront ceux du téléphone${r.accounts.length > ACCOUNTS.length ? ` (${r.accounts.length - ACCOUNTS.length} compte(s) ajouté(s))` : ''}.</p>` : ''}${r.categories ? '<p>Les catégories du fichier remplaceront celles du téléphone pour les mêmes noms.</p>' : ''}${r.addedReminders ? `<p>${r.addedReminders} rappel(s) seront ajoutés.</p>` : ''}`,
   '<button type="button" class="btn" data-close2>Annuler</button><button type="submit" class="btn primary">Restaurer</button>', (d) => {
     $('[data-close2]', d).onclick = closeSheet;
     $('form', d).addEventListener('submit', async () => {
       const meta = {};
       if (r.opening) { meta.opening = r.opening; meta.openingDone = true; }
       if (r.budgets) meta.budgets = r.budgets;
+      if (r.accounts) meta.accounts = r.accounts;
+      if (r.categories) meta.categories = r.categories;
+      if (r.reminders) meta.reminders = r.reminders;
       try {
         await db.bulkImport(r.add, meta);
         closeSheet();
@@ -836,6 +1251,9 @@ async function togglePrivacy() {
 }
 $('#privacy-btn').onclick = togglePrivacy;
 $('#fab').onclick = () => openTxForm();
+// Le bouton « + » s'efface quand on fait défiler vers le bas, pour ne pas masquer les montants de la liste.
+let lastScrollY = 0;
+window.addEventListener('scroll', () => { const y = window.scrollY; $('#fab').classList.toggle('away', y > lastScrollY && y > 80); lastScrollY = y; }, { passive: true });
 $('#month-prev').onclick = () => { state.month = shiftMonth(state.month, -1); render(); };
 $('#month-next').onclick = () => { if (!isCurrent()) { state.month = shiftMonth(state.month, 1); render(); } };
 

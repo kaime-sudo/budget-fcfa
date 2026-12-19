@@ -310,3 +310,64 @@ td:last-child, th:last-child { text-align: right; }
 .more-cats summary { display: flex; align-items: center; min-height: 48px; font-weight: 700; color: var(--bar); cursor: pointer; }
 .more-cats[open] summary { margin-bottom: 8px; }
 .chips .i { width: 18px; height: 18px; }
+
+/* ---------- Version 4 : calculatrice, calendrier, totaux, rappels, gestion ---------- */
+.actions { grid-template-columns: repeat(4, 1fr); gap: 6px; padding-left: 12px; padding-right: 12px; }
+.qa { font-size: .875rem; padding: 10px 2px; }
+.qa.calc .qa-ic { --h: #8A94A8; }
+.seg2 { grid-template-columns: repeat(2, 1fr); }
+.seg2 .i { width: 20px; height: 20px; margin-right: 6px; }
+
+.calc { display: grid; gap: 12px; }
+.calc-screen { display: grid; align-content: end; min-height: 84px; padding: 12px 16px; border-radius: 14px; background: var(--soft); text-align: right; }
+.calc-expr { font-size: 1.625rem; font-weight: 700; overflow-wrap: anywhere; }
+.calc-res { min-height: 1.5em; font-size: 1.125rem; color: var(--muted); }
+.calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.ck { display: grid; place-items: center; min-height: 58px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); font: inherit; font-size: 1.375rem; font-weight: 700; cursor: pointer; }
+.ck .i { width: 24px; height: 24px; }
+.ck.op { background: var(--soft); } .ck.fn { color: var(--out); }
+.ck.eq { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+.ck:active { transform: scale(.96); }
+.calc-row { display: flex; }
+
+.totals { margin: 10px 16px 0; padding: 10px 14px 0; }
+.tot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tot-grid span { display: block; font-size: .8125rem; color: var(--muted); }
+.tot-grid b { font-size: 1.0625rem; }
+.tot-unit { margin: 4px 0 8px; }
+.tot-acc summary { display: flex; align-items: center; min-height: 48px; border-top: 1px solid var(--line); font-weight: 700; cursor: pointer; }
+.tot-name { display: grid; min-width: 0; }
+.tot-name small { color: var(--muted); font-size: .8125rem; font-weight: 400; }
+
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 6px 12px 0; }
+.cal-h { padding: 4px 0; text-align: center; font-size: .8125rem; font-weight: 700; color: var(--muted); }
+.cal-d { position: relative; display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 60px; padding: 5px 0 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font: inherit; cursor: pointer; }
+.cal-d.empty { border: 0; background: none; cursor: default; }
+.cal-d[aria-pressed="true"] { background: var(--soft); box-shadow: inset 0 0 0 2px var(--primary); }
+.cal-n { min-width: 24px; line-height: 24px; text-align: center; font-weight: 700; font-size: .9375rem; }
+.cal-d.today .cal-n { border-radius: 12px; background: var(--primary); color: var(--on-primary); }
+.cal-a { font-size: .6875rem; font-weight: 700; line-height: 1.1; color: var(--out); }
+.cal-marks { display: flex; gap: 3px; min-height: 8px; margin-top: auto; }
+.mk { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+.mk.out { background: var(--out); } .mk.in { background: var(--in); } .mk.bell { background: var(--gold); border-radius: 2px; transform: rotate(45deg); }
+.cal-legend { display: flex; flex-wrap: wrap; gap: 16px; padding: 10px 16px 0; }
+.cal-legend span { display: inline-flex; align-items: center; gap: 6px; }
+
+.rem.overdue .cat-ic { box-shadow: inset 0 0 0 2px var(--out); }
+.chips-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.date-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; }
+.ig { position: relative; display: block; }
+.ig input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.ig .cat-ic { width: 100%; height: 52px; border-radius: 14px; cursor: pointer; }
+.ig .cat-ic .i { width: 24px; height: 24px; }
+.ig input:checked + .cat-ic { box-shadow: inset 0 0 0 3px var(--primary); }
+.ig input:focus-visible + .cat-ic { outline: 3px solid var(--gold); outline-offset: 2px; }
+:where(.acc-ic.k-cash) { --h: #16A34A; } :where(.acc-ic.k-mobile) { --h: #0EA5C6; } :where(.acc-ic.k-bank) { --h: #6366F1; }
+:where(.acc-ic.k-invest) { --h: #8B5CF6; } :where(.acc-ic.k-project) { --h: #EC4899; }
+.cat-ic.c-bag { --h: #D946EF; } .cat-ic.c-gift { --h: #F43F5E; } .cat-ic.c-tool { --h: #64748B; }
+.cat-ic.c-plane { --h: #0EA5E9; } .cat-ic.c-star { --h: #EAB308; }
+
+.fab { transition: transform .2s ease, opacity .2s ease; }
+.fab.away { transform: translateY(150%); opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .fab { transition: none; } }

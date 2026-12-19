@@ -1,7 +1,7 @@
 // À CHANGER à chaque mise en ligne : sans cela, les téléphones gardent l'ancien code en cache.
-const CACHE = 'budget-fcfa-v6';
+const CACHE = 'budget-fcfa-v7';
 // Indispensables : si l'un manque, l'installation échoue et l'ancienne version reste active (comportement voulu).
-const CORE = ['./', 'index.html', 'styles.css', 'core.js', 'db.js', 'app.js', 'manifest.webmanifest'];
+const CORE = ['./', 'index.html', 'styles.css', 'core.js', 'db.js', 'app.js', 'calc.js', 'export.js', 'manifest.webmanifest'];
 // Polices et icônes : un fichier absent ne doit pas empêcher le mode hors ligne.
 const OPTIONAL = ['fonts/atkinson-hyperlegible-latin-400-normal.woff2', 'fonts/atkinson-hyperlegible-latin-700-normal.woff2',
   'fonts/bricolage-grotesque-latin-wght-normal.woff2', 'icons/kita.svg',
